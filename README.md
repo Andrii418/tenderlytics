@@ -7,12 +7,17 @@
 **Forecasts how much competition a Polish public tender will attract.**
 
 [![tests](https://github.com/Andrii418/tenderlytics/actions/workflows/tests.yml/badge.svg)](https://github.com/Andrii418/tenderlytics/actions/workflows/tests.yml)
+[![update](https://github.com/Andrii418/tenderlytics/actions/workflows/update.yml/badge.svg)](https://github.com/Andrii418/tenderlytics/actions/workflows/update.yml)
 ![Python 3.13](https://img.shields.io/badge/python-3.13-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-4169E1?logo=postgresql&logoColor=white)
 ![scikit-learn](https://img.shields.io/badge/scikit--learn-F7931E?logo=scikitlearn&logoColor=white)
 ![React](https://img.shields.io/badge/React-20232A?logo=react&logoColor=61DAFB)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
+
+### [Open the app](https://tenderlytics.onrender.com)
+
+<sub>After a quiet period the server needs about a minute to wake up.</sub>
 
 </div>
 
@@ -122,7 +127,7 @@ python -m tenderlytics.train --test-from 2026-09-01 --test-to 2026-10-16
 | `GET /api/filters` | Industries and provinces with the number of open tenders |
 | `GET /api/report` | Size of the data and accuracy of the model |
 | `GET /api/health` | Application status |
-| `GET /docs` | Interactive documentation |
+| `GET /docs` | [Interactive documentation](https://tenderlytics.onrender.com/docs) |
 
 ## Tests
 
@@ -136,8 +141,8 @@ The API tests need an empty PostgreSQL database in `TENDERLYTICS_TEST_DATABASE_U
 deleted at the start of the tests.
 
 Every push runs the tests, checks the code style, builds the Docker images and confirms that the app
-responds. A second workflow downloads new notices and recalculates the forecasts twice a day when the
-`TENDERLYTICS_DATABASE_URL` secret is set.
+responds. A second workflow downloads new notices and recalculates the forecasts twice a day. It uses
+the database from the `TENDERLYTICS_DATABASE_URL` secret and does nothing when the secret is missing.
 
 ## Tech stack
 
@@ -148,7 +153,7 @@ responds. A second workflow downloads new notices and recalculates the forecasts
 | Backend | FastAPI, psycopg |
 | Frontend | React, TypeScript, Vite |
 | Quality | pytest, Ruff, GitHub Actions |
-| Deployment | Docker |
+| Deployment | Docker, Render, Neon |
 
 ## Data and limits
 
