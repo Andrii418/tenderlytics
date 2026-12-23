@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS tenders (
     conditions boolean
 );
 CREATE INDEX IF NOT EXISTS tenders_deadline ON tenders (deadline);
+CREATE INDEX IF NOT EXISTS tenders_buyer ON tenders (buyer_id, published);
 
 CREATE TABLE IF NOT EXISTS tender_parts (
     tender_id uuid NOT NULL REFERENCES tenders ON DELETE CASCADE,
@@ -66,13 +67,32 @@ CREATE INDEX IF NOT EXISTS results_published ON results (published);
 CREATE INDEX IF NOT EXISTS results_buyer ON results (buyer_id);
 
 CREATE TABLE IF NOT EXISTS forecasts (
-    tender_id uuid NOT NULL REFERENCES tenders ON DELETE CASCADE,
+    tender_id uuid NOT NULL,
     part smallint NOT NULL,
     small real NOT NULL,
     medium real NOT NULL,
     large real NOT NULL,
+    made timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (tender_id, part)
 );
+ALTER TABLE forecasts ADD COLUMN IF NOT EXISTS made timestamptz NOT NULL DEFAULT now();
+ALTER TABLE forecasts DROP CONSTRAINT IF EXISTS forecasts_tender_id_fkey;
+
+CREATE TABLE IF NOT EXISTS models (
+    created timestamptz PRIMARY KEY,
+    file bytea NOT NULL,
+    report jsonb NOT NULL
+);
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS market AS
+SELECT industry, province, count(small) AS tenders, sum(small)::float8 AS small,
+       count(*) AS finished, sum(cancelled)::float8 AS cancelled
+FROM (SELECT coalesce(left(cpv, 2), '') AS industry, province,
+             avg((offers <= 2)::int) AS small, avg(cancelled::int) AS cancelled
+      FROM results
+      GROUP BY GROUPING SETS ((coalesce(left(cpv, 2), ''), province, tender_id),
+                              (province, tender_id))) AS tenders
+GROUP BY industry, province;
 
 CREATE TABLE IF NOT EXISTS downloads (
     notice_type text NOT NULL,
@@ -89,6 +109,11 @@ def connect() -> psycopg.Connection:
 
 def create_schema(db: psycopg.Connection) -> None:
     db.execute(SCHEMA)
+    db.commit()
+
+
+def refresh_market(db: psycopg.Connection) -> None:
+    db.execute("REFRESH MATERIALIZED VIEW market")
     db.commit()
 
 

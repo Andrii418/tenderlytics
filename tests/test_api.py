@@ -1,4 +1,5 @@
 from datetime import timedelta
+from xml.etree import ElementTree
 
 import psycopg
 import pytest
@@ -7,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from tenderlytics import api
 from tenderlytics.database import insert, save_results
+from tenderlytics.feed import build_feed
 
 
 @pytest.fixture(scope="module")
@@ -97,6 +99,53 @@ def test_filter_options_and_report(client):
     }
     assert client.get("/api/report").json()["open"] == 2
     assert client.get("/api/health").json() == {"status": "ok"}
+
+
+def test_feed_contains_new_tenders_for_the_filters(client):
+    response = client.get("/api/feed?industry=39&min_chance=0.3")
+    assert response.headers["content-type"].startswith("application/rss+xml")
+    channel = ElementTree.fromstring(response.content).find("channel")
+    assert channel.findtext("title") == "Tenderlytics: Meble i wyposażenie"
+    items = channel.findall("item")
+    assert [item.findtext("title") for item in items] == ["40%: Dostawa mebli: ŁÓŻKA"]
+    assert items[0].findtext("link") == f"http://testserver/?tender={PARTED}"
+    assert len(ElementTree.fromstring(client.get("/api/feed").content).findall(".//item")) == 2
+
+
+def test_feed_survives_strange_characters():
+    tender = {"id": OPEN, "title": "Remont \x0b<b> & \x00", "buyer": "Urząd", "city": None}
+    tender |= {"chance": 0.5, "published": NOW, "deadline": NOW}
+    item = ElementTree.fromstring(build_feed("http://site/", "Nowe", [tender])).find(".//item")
+    assert item.findtext("title") == "50%: Remont <b> & "
+
+
+def test_buyer_profile(client):
+    buyer = client.get("/api/buyers/1").json()
+    assert (buyer["name"], buyer["finished"], buyer["cancelled"]) == ("Szkoła w Tarnowie", 4, 0)
+    assert buyer["offers"]["shares"] == pytest.approx([0.25, 0.25, 0.25, 0.25, 0, 0, 0])
+    assert buyer["small_everywhere"] == pytest.approx(0.75)
+    assert buyer["industries"] == [
+        {"industry": "90", "tenders": 4, "small": 0.75, "everywhere": 0.75}
+    ]
+    assert buyer["open"] == 2
+    assert [tender["id"] for tender in buyer["tenders"]] == [OPEN, PARTED]
+    assert client.get("/api/buyers/77").status_code == 404
+    assert client.get("/api/buyers/99999999999").status_code == 422
+
+
+def test_map_shows_every_province(client):
+    provinces = {row["id"]: row for row in client.get("/api/map?industry=90").json()}
+    assert len(provinces) == 16
+    assert provinces["PL12"] == {
+        "id": "PL12",
+        "name": "małopolskie",
+        "open": 1,
+        "tenders": 40,
+        "small": 0.75,
+    }
+    assert provinces["PL14"]["small"] is None
+    everything = {row["id"]: row for row in client.get("/api/map").json()}
+    assert (everything["PL12"]["open"], everything["PL12"]["tenders"]) == (2, 40)
 
 
 def test_newer_result_replaces_the_older_one(database_url):

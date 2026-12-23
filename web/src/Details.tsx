@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState } from "react";
-import { ApiError, getTender } from "./api";
-import { OFFERS, TENDERS, amount, countOf, day, moment, percent, timeLeft } from "./format";
+import { useEffect, useState } from "react";
+import { getTender, isMissing } from "./api";
+import { Finished } from "./Finished";
+import { TENDERS, amount, countOf, moment, percent, timeLeft } from "./format";
 import { OffersChart } from "./OffersChart";
+import { Panel } from "./Panel";
 import type { Kind, TenderDetails, TenderPart } from "./types";
 
 const KINDS: Record<Kind, string> = {
@@ -17,42 +19,31 @@ interface Props {
   id: string;
   industries: Map<string, string>;
   provinces: Map<string, string>;
+  onBuyer: (buyer: number) => void;
   onClose: () => void;
 }
 
-export function Details({ id, industries, provinces, onClose }: Props) {
+export function Details({ id, industries, provinces, onBuyer, onClose }: Props) {
   const [tender, setTender] = useState<TenderDetails | null>(null);
   const [problem, setProblem] = useState("");
-  const panel = useRef<HTMLElement>(null);
 
   useEffect(() => {
     const control = new AbortController();
     getTender(id, control.signal).then(setTender, (error: unknown) => {
       if (control.signal.aborted) return;
-      const missing = error instanceof ApiError && (error.status === 404 || error.status === 422);
-      setProblem(missing ? "Nie ma takiego przetargu." : "Nie udało się wczytać przetargu.");
+      setProblem(isMissing(error) ? "Nie ma takiego przetargu." : "Nie udało się wczytać przetargu.");
     });
-    panel.current?.focus({ preventScroll: true });
     return () => control.abort();
   }, [id]);
 
-  useEffect(() => {
-    const close = (event: KeyboardEvent) => event.key === "Escape" && onClose();
-    window.addEventListener("keydown", close);
-    return () => window.removeEventListener("keydown", close);
-  }, [onClose]);
-
   return (
-    <aside className="details" ref={panel} tabIndex={-1} aria-label="Szczegóły przetargu">
-      <button type="button" className="close" onClick={onClose}>
-        Zamknij
-      </button>
+    <Panel label="Szczegóły przetargu" closeLabel="Zamknij" onClose={onClose}>
       {tender ? (
-        <Content tender={tender} industries={industries} provinces={provinces} />
+        <Content tender={tender} industries={industries} provinces={provinces} onBuyer={onBuyer} />
       ) : (
         <p role="status">{problem || "Wczytuję szczegóły…"}</p>
       )}
-    </aside>
+    </Panel>
   );
 }
 
@@ -60,13 +51,23 @@ function yesNo(value: boolean | null): string {
   return value === null ? "brak informacji" : value ? "tak" : "nie";
 }
 
-function Content({ tender, industries, provinces }: { tender: TenderDetails } & Pick<Props, "industries" | "provinces">) {
-  const { similar, buyer_history: buyer } = tender;
+function outcome({ offers, cancelled }: TenderPart): string {
+  const received = offers === null ? "" : `Liczba ofert: ${offers}.`;
+  return [received, cancelled && "Unieważniono."].filter(Boolean).join(" ");
+}
+
+type ContentProps = { tender: TenderDetails } & Omit<Props, "id" | "onClose">;
+
+function Content({ tender, industries, provinces, onBuyer }: ContentProps) {
+  const { similar, buyer_history: buyer, all_parts: parts } = tender;
+  const result = parts.length === 1 && outcome(parts[0]);
   return (
     <>
       <h2>{tender.title}</h2>
       <p className="buyer">
-        {tender.buyer}
+        <button type="button" className="link" onClick={() => onBuyer(tender.buyer_id)}>
+          {tender.buyer}
+        </button>
         {tender.city && `, ${tender.city}`}
       </p>
 
@@ -78,6 +79,12 @@ function Content({ tender, industries, provinces }: { tender: TenderDetails } & 
             {tender.parts > 1 && <span> (średnio dla wszystkich części)</span>}
           </p>
         </div>
+      )}
+
+      {result && (
+        <p className="outcome">
+          <b>Wynik.</b> {result}
+        </p>
       )}
 
       {similar.shares[1] >= CLOSED_MARKET && (
@@ -136,12 +143,15 @@ function Content({ tender, industries, provinces }: { tender: TenderDetails } & 
             Model porównuje ogłoszenie z wcześniejszymi przetargami. Wykres pokazuje, ile ofert wpływało w tej samej{" "}
             {similar.exact ? "kategorii" : "branży"} ({countOf(similar.tenders, TENDERS)}).
           </p>
-          <OffersChart shares={similar.shares} />
+          <OffersChart shares={similar.shares} of="podobnych przetargów" />
           <p>
             {buyer.tenders > 0 && buyer.small !== null
               ? `Ten zamawiający zakończył ${countOf(buyer.tenders, TENDERS)}. Najwyżej 2 oferty wpłynęły w ${percent(buyer.small)} z nich.`
               : "Ten zamawiający nie ma jeszcze zakończonych przetargów w naszej bazie."}
           </p>
+          <button type="button" onClick={() => onBuyer(tender.buyer_id)}>
+            Zobacz profil zamawiającego
+          </button>
         </section>
       )}
 
@@ -161,26 +171,12 @@ function Content({ tender, industries, provinces }: { tender: TenderDetails } & 
         </section>
       )}
 
-      {tender.all_parts.length > 1 && <Parts parts={tender.all_parts} />}
+      {parts.length > 1 && <Parts parts={parts} />}
 
       {similar.finished.length > 0 && (
         <section>
           <h3>Podobne zakończone przetargi</h3>
-          <ul className="finished">
-            {similar.finished.map((item) => (
-              <li key={item.id}>
-                <strong>{item.title}</strong>
-                <span>
-                  {item.city ?? item.buyer}, {day(item.published)}
-                </span>
-                <span>
-                  {countOf(item.offers, OFFERS)}
-                  {item.winning !== null && `, wygrana: ${amount(item.winning)}`}
-                  {item.parts > 1 && " (część 1)"}
-                </span>
-              </li>
-            ))}
-          </ul>
+          <Finished tenders={similar.finished} showPlace />
         </section>
       )}
     </>
@@ -200,7 +196,7 @@ function Parts({ parts }: { parts: TenderPart[] }) {
             <b>{part.chance === null ? "–" : percent(part.chance)}</b>
             <span>
               Część {part.part}
-              {part.description && `: ${part.description}`}
+              {part.description && `: ${part.description}`} <b>{outcome(part)}</b>
             </span>
           </li>
         ))}

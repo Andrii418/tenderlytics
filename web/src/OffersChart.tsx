@@ -3,13 +3,13 @@ import { percent } from "./format";
 const LABELS = ["0", "1", "2", "3", "4", "5", "6+"];
 const SMALL = 3;
 
-export function OffersChart({ shares }: { shares: number[] }) {
+export function OffersChart({ shares, of }: { shares: number[]; of: string }) {
   const highest = Math.max(...shares, 0.01);
   const small = shares.slice(0, SMALL).reduce((sum, share) => sum + share, 0);
   return (
     <figure className="chart">
       <figcaption>
-        <span className="key" /> 0–2 oferty: <b>{percent(small)}</b> podobnych przetargów
+        <span className="key" /> 0–2 oferty: <b>{percent(small)}</b> {of}
       </figcaption>
       <ol>
         {shares.map((share, offers) => (

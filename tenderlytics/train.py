@@ -21,6 +21,7 @@ from .features import (
 from .model import CompetitionModel
 
 CONFIDENT = 0.8
+RANGES = 5
 
 log = logging.getLogger("train")
 
@@ -50,6 +51,21 @@ class IndustryAverage:
         return self.rows(tenders)[[0, 1, 2]].to_numpy()
 
 
+def calibration(small: np.ndarray, chances: np.ndarray, weights: np.ndarray) -> list[dict]:
+    groups = np.minimum((chances * RANGES).astype(int), RANGES - 1)
+    return [
+        {
+            "start": number / RANGES,
+            "tenders": round(float(weights[groups == number].sum())),
+            "expected": float(
+                np.average(chances[groups == number], weights=weights[groups == number])
+            ),
+            "actual": float(np.average(small[groups == number], weights=weights[groups == number])),
+        }
+        for number in np.unique(groups)
+    ]
+
+
 def scores(truth: np.ndarray, probabilities: np.ndarray, weights: np.ndarray) -> dict:
     guess = probabilities.argmax(axis=1)
     small = truth == 0
@@ -66,19 +82,32 @@ def scores(truth: np.ndarray, probabilities: np.ndarray, weights: np.ndarray) ->
         "confident_and_right": float(np.average(small[confident], weights=weights[confident]))
         if confident.any()
         else None,
+        "ranges": calibration(small, probabilities[:, 0], weights),
     }
 
 
-def evaluate(tenders: pd.DataFrame, features: pd.DataFrame, start: date, end: date) -> dict:
-    cutoff, limit = pd.Timestamp(start, tz="UTC"), pd.Timestamp(end, tz="UTC")
-    train = tenders["offers"].notna() & (tenders["result_published"] < cutoff)
-    test = tenders["offers"].notna() & tenders["published"].between(cutoff, limit, inclusive="left")
-    past, unseen = tenders[train], tenders[test]
-    past_weights, weights = tender_weights(past), tender_weights(unseen)
-    truth = level(unseen["offers"])
+def fit(tenders: pd.DataFrame, features: pd.DataFrame) -> CompetitionModel:
+    known = tenders[tenders["offers"].notna()]
+    return CompetitionModel().fit(
+        known, features.loc[known.index], level(known["offers"]), tender_weights(known)
+    )
 
-    average = IndustryAverage().fit(past, past_weights)
-    model = CompetitionModel().fit(past, features[train], level(past["offers"]), past_weights)
+
+def split(tenders: pd.DataFrame, start: date, end: date) -> tuple[pd.DataFrame, pd.DataFrame]:
+    cutoff, limit = pd.Timestamp(start, tz="UTC"), pd.Timestamp(end, tz="UTC")
+    finished = tenders[tenders["offers"].notna()]
+    return (
+        finished[finished["result_published"] < cutoff],
+        finished[finished["published"].between(cutoff, limit, inclusive="left")],
+    )
+
+
+def evaluate(tenders: pd.DataFrame, features: pd.DataFrame, start: date, end: date) -> dict:
+    past, unseen = split(tenders, start, end)
+    weights, truth = tender_weights(unseen), level(unseen["offers"])
+
+    average = IndustryAverage().fit(past, tender_weights(past))
+    model = fit(past, features)
     shares = np.bincount(truth, weights=weights) / weights.sum()
     return {
         "trained_on": {"tenders": past["tender_id"].nunique(), "parts": len(past)},
@@ -90,7 +119,8 @@ def evaluate(tenders: pd.DataFrame, features: pd.DataFrame, start: date, end: da
             "levels": dict(zip(LEVELS, shares.tolist(), strict=True)),
         },
         "industry_average": scores(truth, average.probabilities(unseen), weights),
-        "model": scores(truth, model.predict_proba(unseen, features[test]), weights),
+        "model": scores(truth, model.predict_proba(unseen, features.loc[unseen.index]), weights),
+        "created": datetime.now(UTC).isoformat(timespec="seconds"),
     }
 
 
@@ -116,13 +146,8 @@ def main() -> None:
     report = evaluate(tenders, features, options.test_from, options.test_to)
     log.info(json.dumps(report, indent=2))
 
-    known = tenders[tenders["offers"].notna()]
-    model = CompetitionModel().fit(
-        known, features.loc[known.index], level(known["offers"]), tender_weights(known)
-    )
-    report["created"] = datetime.now(UTC).isoformat(timespec="seconds")
-    save(model, report)
-    log.info("Model saved, trained on %d tenders", known["tender_id"].nunique())
+    save(fit(tenders, features), report)
+    log.info("Model saved")
 
 
 if __name__ == "__main__":

@@ -1,17 +1,22 @@
-import { useEffect, useState } from "react";
-import { ApiError, getFilterOptions, getReport, getTenders } from "./api";
+import { useCallback, useEffect, useState } from "react";
+import { flushSync } from "react-dom";
+import { ApiError, getFilterOptions, getReport, getTenders, getTrack } from "./api";
+import { Buyer } from "./Buyer";
 import { Details } from "./Details";
+import { Feed } from "./Feed";
 import { FilterBar } from "./FilterBar";
 import { TENDERS, count, countOf } from "./format";
+import { MarketMap } from "./MarketMap";
 import { Quality } from "./Quality";
 import { TenderList } from "./TenderList";
-import type { FilterOptions, Report, TenderPage } from "./types";
+import type { FilterOptions, Report, TenderPage, Track } from "./types";
 import { NO_FILTERS, useAddress } from "./useAddress";
 
 export function App() {
-  const { filters, tender, filter, open } = useAddress();
+  const { filters, tender, buyer, filter, open, openBuyer } = useAddress();
   const [options, setOptions] = useState<FilterOptions | null>(null);
   const [report, setReport] = useState<Report | null>(null);
+  const [track, setTrack] = useState<Track | null>(null);
   const [page, setPage] = useState<TenderPage | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -20,6 +25,7 @@ export function App() {
   useEffect(() => {
     getFilterOptions().then(setOptions, () => setOptions(null));
     getReport().then(setReport, () => setReport(null));
+    getTrack().then(setTrack, () => setTrack(null));
   }, [attempt]);
 
   useEffect(() => {
@@ -47,6 +53,8 @@ export function App() {
     filter({ page: number });
     document.getElementById("results")?.scrollIntoView();
   };
+  const closeBuyer = useCallback(() => openBuyer(null), [openBuyer]);
+  const closeTender = useCallback(() => open(null), [open]);
 
   return (
     <>
@@ -55,10 +63,15 @@ export function App() {
           <img src="/icon.svg" alt="" width="28" height="28" />
           Tenderlytics
         </a>
-        <a href="#prognoza">Jak działa prognoza</a>
+        <nav aria-label="Na tej stronie">
+          <a href="#mapa" onClick={() => (tender || buyer) && flushSync(closeTender)}>
+            Mapa
+          </a>
+          <a href="#prognoza">Jak działa prognoza</a>
+        </nav>
       </header>
 
-      <main className={tender ? "with-details" : ""}>
+      <main>
         <section className="intro">
           <h1>Przetargi, w których masz mniej rywali</h1>
           <p>
@@ -92,9 +105,10 @@ export function App() {
               </div>
             ) : (
               <>
-                <p className="total" role="status">
-                  {countOf(page.total, TENDERS)}
-                </p>
+                <div className="above">
+                  <p role="status">{countOf(page.total, TENDERS)}</p>
+                  <Feed filters={filters} label="Powiadamiaj o nowych" />
+                </div>
                 <TenderList tenders={page.tenders} industries={names} selected={tender} onOpen={open} />
                 {page.pages > 1 && (
                   <nav className="pages" aria-label="Strony">
@@ -113,16 +127,28 @@ export function App() {
             )}
           </section>
 
-          {tender ? (
-            <Details key={tender} id={tender} industries={names} provinces={provinces} onClose={() => open(null)} />
+          {buyer ? (
+            <Buyer key={buyer} id={buyer} tender={tender} industries={names} onOpen={open} onClose={closeBuyer} />
+          ) : tender ? (
+            <Details
+              key={tender}
+              id={tender}
+              industries={names}
+              provinces={provinces}
+              onBuyer={openBuyer}
+              onClose={closeTender}
+            />
           ) : (
-            <aside className="hint">
-              <p>Wybierz przetarg, żeby zobaczyć, ile ofert wpływało w podobnych i za ile wygrywano.</p>
-            </aside>
+            <MarketMap
+              industry={filters.industry}
+              industryName={names.get(filters.industry)}
+              selected={filters.province}
+              onSelect={(province) => filter({ province })}
+            />
           )}
         </div>
 
-        <Quality report={report} />
+        <Quality report={report} track={track} onOpen={open} />
       </main>
 
       <footer>

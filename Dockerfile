@@ -21,6 +21,7 @@ USER tenderlytics
 CMD ["python", "-m", "tenderlytics.refresh"]
 
 FROM base AS app
+ENV FORWARDED_ALLOW_IPS=*
 COPY tenderlytics ./tenderlytics
 COPY models/report.json ./models/report.json
 COPY --from=web /web/dist ./web/dist

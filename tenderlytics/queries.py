@@ -11,8 +11,19 @@ SORTS = {
     "newest": "t.published DESC",
 }
 
-SEARCH = """
-WITH c AS (SELECT tender_id, avg(small) AS chance FROM forecasts GROUP BY tender_id)
+OPEN = """
+WITH c AS (
+    SELECT f.tender_id, avg(f.small) AS chance
+    FROM forecasts f JOIN tenders t ON t.id = f.tender_id
+    LEFT JOIN results r ON r.tender_id = f.tender_id AND r.part = f.part
+    WHERE t.deadline > now() AND r.tender_id IS NULL
+    GROUP BY f.tender_id
+)
+"""
+
+SEARCH = (
+    OPEN
+    + """
 SELECT t.id::text, t.title, t.buyer, t.city, t.province, t.kind, left(t.cpv, 2) AS industry,
        t.published, t.deadline, t.parts, c.chance, count(*) OVER () AS total
 FROM tenders t JOIN c ON c.tender_id = t.id
@@ -21,16 +32,17 @@ CROSS JOIN LATERAL (
                           COLLATE "pg_c_utf8"),
                           '[^[:alnum:]]+', ' ', 'g') AS words
 ) AS s
-WHERE t.deadline > now()
-  AND (%(industry)s::text IS NULL OR left(t.cpv, 2) = %(industry)s)
+WHERE (%(industry)s::text IS NULL OR left(t.cpv, 2) = %(industry)s)
   AND (%(province)s::text IS NULL OR t.province = %(province)s)
   AND (%(kind)s::text IS NULL OR t.kind = %(kind)s)
+  AND (%(buyer)s::int IS NULL OR t.buyer_id = %(buyer)s)
   AND c.chance >= %(min_chance)s
   AND (%(words)s::text[] IS NULL OR concat(s.words,
        translate(s.words, 'ąćęłńóśźż', 'acelnoszz')) LIKE ALL (%(words)s))
 ORDER BY {order}, t.id
 LIMIT %(limit)s OFFSET %(offset)s
 """
+)
 
 TENDER = """
 SELECT id::text, notice_id::text, number, title, buyer, city, province, kind, cpv, buyer_id,
@@ -39,16 +51,18 @@ FROM tenders WHERE id = %s
 """
 
 PARTS = """
-SELECT p.part, p.description, p.duration, p.price_weight, f.small AS chance
+SELECT p.part, p.description, p.duration, p.price_weight, f.small AS chance,
+       r.offers, r.cancelled
 FROM tender_parts p LEFT JOIN forecasts f USING (tender_id, part)
+LEFT JOIN results r USING (tender_id, part)
 WHERE p.tender_id = %s ORDER BY p.part
 """
 
-SIMILAR = """
+OFFERS = """
 WITH alike AS (
     SELECT *, 1::float8 / count(*) OVER (PARTITION BY tender_id) AS weight
     FROM results
-    WHERE cpv LIKE %(cpv)s AND offers IS NOT NULL AND tender_id <> %(id)s
+    WHERE {where} AND offers IS NOT NULL
 ), sums AS (
     SELECT count(DISTINCT tender_id) AS tenders, sum(weight) AS weight FROM alike
 )
@@ -73,25 +87,102 @@ FROM (SELECT avg((offers <= 2)::int) AS small, avg((offers = 1)::int) AS single
 FINISHED = """
 SELECT t.id::text, t.title, t.buyer, t.city, r.published, r.offers, r.winning, t.parts
 FROM results r JOIN tenders t ON t.id = r.tender_id
-WHERE r.cpv LIKE %(cpv)s AND r.offers IS NOT NULL AND NOT r.cancelled AND r.part = 1
-  AND r.tender_id <> %(id)s
-ORDER BY (t.province = %(province)s) DESC, r.published DESC LIMIT 5
+WHERE {where} AND r.offers IS NOT NULL AND NOT r.cancelled AND r.part = 1
+ORDER BY {order}, r.published DESC LIMIT 5
+"""
+ALIKE = "cpv LIKE %(cpv)s AND tender_id <> %(id)s"
+ALIKE_FINISHED = "r.cpv LIKE %(cpv)s AND r.tender_id <> %(id)s"
+
+BUYER_NAME = """
+SELECT buyer_id AS id, buyer AS name, city, province
+FROM tenders WHERE buyer_id = %(buyer)s ORDER BY published DESC LIMIT 1
 """
 
-FILTERS = """
+BUYER_CANCELLED = """
+SELECT count(*) AS finished, avg(cancelled)::float8 AS cancelled,
+       (SELECT sum(cancelled) / nullif(sum(finished), 0) FROM market WHERE industry IS NULL)
+       AS cancelled_everywhere,
+       (SELECT sum(small) / nullif(sum(tenders), 0) FROM market WHERE industry IS NULL)
+       AS small_everywhere
+FROM (SELECT avg(cancelled::int) AS cancelled
+      FROM results WHERE buyer_id = %(buyer)s GROUP BY tender_id) AS tenders
+"""
+
+BUYER_INDUSTRIES = """
+SELECT industry, tenders, small, everywhere
+FROM (SELECT industry, count(*) AS tenders, avg(small)::float8 AS small
+      FROM (SELECT left(cpv, 2) AS industry, avg((offers <= 2)::int) AS small
+            FROM results WHERE buyer_id = %(buyer)s AND offers IS NOT NULL
+            GROUP BY 1, tender_id) AS tenders
+      GROUP BY 1) AS own
+JOIN (SELECT industry, sum(small) / nullif(sum(tenders), 0) AS everywhere
+      FROM market GROUP BY 1) AS country USING (industry)
+ORDER BY tenders DESC, industry LIMIT 5
+"""
+
+FILTERS = (
+    OPEN
+    + """
 SELECT left(cpv, 2) AS industry, province, count(*) AS tenders
-FROM tenders t WHERE deadline > now() AND EXISTS (SELECT FROM forecasts WHERE tender_id = t.id)
-GROUP BY 1, 2
+FROM tenders t JOIN c ON c.tender_id = t.id GROUP BY 1, 2
+"""
+)
+
+PROVINCES = """
+SELECT province, tenders, small / nullif(tenders, 0) AS small
+FROM market WHERE industry IS NOT DISTINCT FROM %s AND province IS NOT NULL
 """
 
-COVERAGE = """
+COVERAGE = (
+    OPEN
+    + """
 SELECT (SELECT count(*) FROM tenders) AS tenders,
        (SELECT count(DISTINCT tender_id) FROM results) AS finished,
        (SELECT min(day) FROM downloads) AS since,
        (SELECT max(published) FROM tenders) AS updated,
-       (SELECT count(DISTINCT tender_id) FROM forecasts JOIN tenders ON id = tender_id
-        WHERE deadline > now()) AS open
+       (SELECT count(*) FROM c) AS open
 """
+)
+
+CHECKED = """
+WITH checked AS (
+    SELECT f.tender_id, f.part, f.small, r.offers, r.published,
+           1::float8 / count(*) OVER (PARTITION BY f.tender_id) AS weight
+    FROM forecasts f JOIN results r USING (tender_id, part)
+    WHERE r.offers IS NOT NULL AND r.published > f.made
+)
+"""
+
+TRACK = (
+    CHECKED
+    + """
+SELECT (SELECT count(DISTINCT tender_id) FROM forecasts) AS forecasts,
+       (SELECT min(made) FROM forecasts) AS since,
+       count(DISTINCT tender_id) AS checked,
+       coalesce(sum(weight) FILTER (WHERE (small >= 0.5) = (offers <= 2)), 0) AS right
+FROM checked
+"""
+)
+
+TRACK_RANGES = (
+    CHECKED
+    + """
+SELECT least(floor(small * 5), 4)::int / 5::float8 AS start,
+       count(DISTINCT tender_id) AS tenders,
+       sum(small * weight) / sum(weight) AS expected,
+       coalesce(sum(weight) FILTER (WHERE offers <= 2), 0) / sum(weight) AS actual
+FROM checked GROUP BY 1 ORDER BY 1
+"""
+)
+
+TRACK_RECENT = (
+    CHECKED
+    + """
+SELECT t.id::text, t.title, t.buyer, t.parts, c.part, c.small AS chance, c.offers, c.published
+FROM checked c JOIN tenders t ON t.id = c.tender_id
+ORDER BY c.published DESC, t.id, c.part LIMIT 8
+"""
+)
 
 
 def rows(db: Connection, query: str, parameters: object = None) -> list[dict]:
@@ -121,10 +212,14 @@ def search(db: Connection, sort: str, text: str, **filters: object) -> tuple[int
 def similar_tenders(db: Connection, tender: dict) -> dict:
     for length in CPV_LENGTHS:
         pattern = {"cpv": (tender["cpv"] or "")[:length] + "%", "id": tender["id"]}
-        summary = rows(db, SIMILAR, pattern)[0]
+        summary = rows(db, OFFERS.format(where=ALIKE), pattern)[0]
         if summary["tenders"] >= ENOUGH_TENDERS:
             break
-    finished = rows(db, FINISHED, pattern | {"province": tender["province"]})
+    finished = rows(
+        db,
+        FINISHED.format(where=ALIKE_FINISHED, order="(t.province = %(province)s) DESC"),
+        pattern | {"province": tender["province"]},
+    )
     return summary | {"exact": length == CPV_LENGTHS[0], "finished": finished}
 
 
@@ -140,4 +235,29 @@ def details(db: Connection, tender_id: str) -> dict | None:
         "all_parts": parts,
         "similar": similar_tenders(db, tender),
         "buyer_history": rows(db, BUYER, (tender["buyer_id"], tender_id))[0],
+    }
+
+
+def buyer_profile(db: Connection, buyer: int) -> dict | None:
+    key = {"buyer": buyer}
+    found = rows(db, BUYER_NAME, key)
+    if not found:
+        return None
+    return (
+        found[0]
+        | rows(db, BUYER_CANCELLED, key)[0]
+        | {
+            "offers": rows(db, OFFERS.format(where="buyer_id = %(buyer)s"), key)[0],
+            "industries": rows(db, BUYER_INDUSTRIES, key),
+            "recent": rows(
+                db, FINISHED.format(where="r.buyer_id = %(buyer)s", order="r.published DESC"), key
+            ),
+        }
+    )
+
+
+def track_record(db: Connection) -> dict:
+    return rows(db, TRACK)[0] | {
+        "ranges": rows(db, TRACK_RANGES),
+        "recent": rows(db, TRACK_RECENT),
     }

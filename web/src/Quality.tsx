@@ -1,7 +1,15 @@
 import { count, day, percent } from "./format";
-import type { Report } from "./types";
+import { Ranges } from "./Ranges";
+import { Track } from "./Track";
+import type { Report, Track as TrackRecord } from "./types";
 
-export function Quality({ report }: { report: Report | null }) {
+interface Props {
+  report: Report | null;
+  track: TrackRecord | null;
+  onOpen: (tender: string) => void;
+}
+
+export function Quality({ report, track, onOpen }: Props) {
   const quality = report?.quality;
   if (!report || !quality) return null;
   const { model, industry_average: average, tested_on: test } = quality;
@@ -39,7 +47,10 @@ export function Quality({ report }: { report: Report | null }) {
           </tr>
         </tbody>
       </table>
-      <ul>
+      {model.ranges && <Ranges tested={model.ranges} live={track?.ranges ?? []} />}
+      {track && <Track track={track} onOpen={onOpen} />}
+      <h3>O czym pamiętać</h3>
+      <ul className="limits">
         <li>Mała konkurencja to najwyżej 2 oferty. W sprawdzianie tyle wpłynęło w {percent(test.levels.small)} przetargów.</li>
         <li>Mało ofert nie zawsze znaczy łatwy przetarg. W usługach pocztowych prawie zawsze startuje jedna firma.</li>
         <li>Model słabo rozpoznaje przetargi z bardzo dużą liczbą ofert.</li>

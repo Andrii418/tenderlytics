@@ -4,7 +4,7 @@ import psycopg
 import pytest
 from factories import CLOSED, OPEN, PARTED, make_part, make_result, make_tender
 
-from tenderlytics.database import create_schema, save_results, save_tenders
+from tenderlytics.database import create_schema, refresh_market, save_results, save_tenders
 
 TEST_DATABASE_URL = os.getenv(
     "TENDERLYTICS_TEST_DATABASE_URL",
@@ -21,7 +21,10 @@ def database_url() -> str:
             raise
         pytest.skip("The test database is not running")
     with db:
-        db.execute("DROP TABLE IF EXISTS forecasts, tender_parts, tenders, results, downloads")
+        db.execute("DROP MATERIALIZED VIEW IF EXISTS market")
+        db.execute(
+            "DROP TABLE IF EXISTS forecasts, tender_parts, tenders, results, downloads, models"
+        )
         create_schema(db)
         save_tenders(
             db,
@@ -35,4 +38,5 @@ def database_url() -> str:
             [make_part(OPEN), make_part(CLOSED), make_part(PARTED), make_part(PARTED, 2)],
         )
         save_results(db, [make_result(number, number % 4) for number in range(40)])
+        refresh_market(db)
     return TEST_DATABASE_URL
