@@ -1,0 +1,13 @@
+.claude
+.env
+.git
+.github
+.idea
+.venv
+**/__pycache__
+data
+docs
+notes
+tests
+web/dist
+web/node_modules

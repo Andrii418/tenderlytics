@@ -1,0 +1,36 @@
+{
+  "trained_on": {
+    "tenders": 67825,
+    "parts": 130622
+  },
+  "tested_on": {
+    "from": "2026-09-01",
+    "to": "2026-10-16",
+    "tenders": 14011,
+    "parts": 26286,
+    "levels": {
+      "small": 0.5194174653138512,
+      "medium": 0.33038321704598694,
+      "large": 0.15019931764015548
+    }
+  },
+  "industry_average": {
+    "accuracy": 0.5296479616472374,
+    "macro_f1": 0.3598996539583035,
+    "level_error": 0.5467566164855251,
+    "small_auc": 0.6753934237270531,
+    "small_in_top_fifth": 0.7985106987566906,
+    "confident_share": 0.08819532075443674,
+    "confident_and_right": 0.8642919971413383
+  },
+  "model": {
+    "accuracy": 0.584479624878847,
+    "macro_f1": 0.5216068523800845,
+    "level_error": 0.4793077804673926,
+    "small_auc": 0.7807850908926436,
+    "small_in_top_fifth": 0.871982428466875,
+    "confident_share": 0.20650031840453306,
+    "confident_and_right": 0.86905591167101
+  },
+  "created": "2026-12-23T14:01:05+00:00"
+}
