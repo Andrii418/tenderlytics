@@ -2,9 +2,20 @@ from collections.abc import Iterable
 from datetime import date
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 from .config import DATABASE_URL
-from .parsing import Result, Tender, TenderPart
+from .parsing import Buyer, Change, Result, Tender, TenderPart, Terms
+
+OWN_BUYER_IDS = 1_000_000_000
+KEEP_DAYS = 730
+DATES = {
+    "tenders": "published",
+    "results": "published",
+    "changes": "published",
+    "forecasts": "made",
+    "downloads": "day",
+}
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS tenders (
@@ -26,8 +37,14 @@ CREATE TABLE IF NOT EXISTS tenders (
     eu_funded boolean,
     deposit boolean,
     security boolean,
-    conditions boolean
+    conditions boolean,
+    source text NOT NULL DEFAULT 'BZP',
+    first_deadline timestamptz,
+    required_amount double precision
 );
+ALTER TABLE tenders ADD COLUMN IF NOT EXISTS required_amount double precision;
+ALTER TABLE tenders ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'BZP';
+ALTER TABLE tenders ADD COLUMN IF NOT EXISTS first_deadline timestamptz;
 CREATE INDEX IF NOT EXISTS tenders_deadline ON tenders (deadline);
 CREATE INDEX IF NOT EXISTS tenders_buyer ON tenders (buyer_id, published);
 
@@ -39,9 +56,11 @@ CREATE TABLE IF NOT EXISTS tender_parts (
     value double precision,
     duration smallint,
     price_weight real,
+    deposit double precision,
     PRIMARY KEY (tender_id, part)
 );
-CREATE INDEX IF NOT EXISTS tender_parts_cpv ON tender_parts (cpv text_pattern_ops);
+ALTER TABLE tender_parts ADD COLUMN IF NOT EXISTS deposit double precision;
+DROP INDEX IF EXISTS tender_parts_cpv;
 
 CREATE TABLE IF NOT EXISTS results (
     tender_id uuid NOT NULL,
@@ -78,6 +97,20 @@ CREATE TABLE IF NOT EXISTS forecasts (
 ALTER TABLE forecasts ADD COLUMN IF NOT EXISTS made timestamptz NOT NULL DEFAULT now();
 ALTER TABLE forecasts DROP CONSTRAINT IF EXISTS forecasts_tender_id_fkey;
 
+CREATE TABLE IF NOT EXISTS reasons (
+    tender_id uuid PRIMARY KEY,
+    reasons jsonb NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS prices (
+    tender_id uuid NOT NULL,
+    part smallint NOT NULL,
+    low double precision NOT NULL,
+    middle double precision NOT NULL,
+    high double precision NOT NULL,
+    PRIMARY KEY (tender_id, part)
+);
+
 CREATE TABLE IF NOT EXISTS models (
     created timestamptz PRIMARY KEY,
     file bytea NOT NULL,
@@ -100,7 +133,62 @@ CREATE TABLE IF NOT EXISTS downloads (
     notices integer NOT NULL,
     PRIMARY KEY (notice_type, day)
 );
+
+CREATE TABLE IF NOT EXISTS buyers (
+    id integer PRIMARY KEY,
+    national_id text NOT NULL,
+    name text NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS changes (
+    tender_id uuid NOT NULL,
+    published timestamptz NOT NULL,
+    deadline timestamptz,
+    PRIMARY KEY (tender_id, published)
+);
+
+DO $$ BEGIN
+IF to_regclass('terms') IS NULL THEN
+    CREATE TABLE terms (
+        tender_id uuid PRIMARY KEY,
+        conditions jsonb NOT NULL,
+        criteria jsonb NOT NULL
+    );
+    DELETE FROM downloads WHERE notice_type = 'ContractNotice' AND day > current_date - 60;
+END IF;
+END $$;
 """
+
+MOVE_DEADLINES = """
+UPDATE tenders t SET deadline = latest.deadline
+FROM (SELECT DISTINCT ON (tender_id) tender_id, deadline FROM changes
+      WHERE deadline IS NOT NULL ORDER BY tender_id, published DESC) AS latest
+WHERE latest.tender_id = t.id AND t.deadline <> latest.deadline
+"""
+
+KNOWN_BUYERS = f"""
+WITH known AS (
+    SELECT id, lower(name) AS name, count(*) OVER (PARTITION BY national_id) AS ids,
+           {OWN_BUYER_IDS} + (national_id::numeric % {OWN_BUYER_IDS})::int AS own_id
+    FROM buyers
+)
+"""
+JOIN_BUYERS = (
+    KNOWN_BUYERS
+    + """
+UPDATE results r SET buyer_id = known.id FROM known
+WHERE r.buyer_id = known.own_id AND known.ids = 1
+""",
+    KNOWN_BUYERS
+    + """, joined AS (
+    UPDATE tenders t SET buyer_id = known.id FROM known
+    WHERE t.buyer_id = known.own_id AND (known.ids = 1 OR lower(t.buyer) = known.name)
+    RETURNING t.id, t.buyer_id
+)
+UPDATE results r SET buyer_id = joined.buyer_id FROM joined
+WHERE r.tender_id = joined.id AND r.buyer_id <> joined.buyer_id
+""",
+)
 
 
 def connect() -> psycopg.Connection:
@@ -131,8 +219,91 @@ def insert(db: psycopg.Connection, table: str, rows: Iterable[tuple], conflict: 
 
 
 def save_tenders(db: psycopg.Connection, tenders: list[Tender], parts: list[TenderPart]) -> None:
-    insert(db, "tenders", tenders, "(id) DO NOTHING")
-    insert(db, "tender_parts", parts, "(tender_id, part) DO NOTHING")
+    insert(
+        db,
+        "tenders",
+        tenders,
+        "(id) DO UPDATE SET published = least(tenders.published, excluded.published), "
+        "first_deadline = CASE WHEN excluded.published < tenders.published "
+        "THEN excluded.first_deadline "
+        "ELSE coalesce(tenders.first_deadline, excluded.first_deadline) END, "
+        "required_amount = coalesce(tenders.required_amount, excluded.required_amount)",
+    )
+    insert(
+        db,
+        "tender_parts",
+        parts,
+        "(tender_id, part) DO UPDATE SET deposit = coalesce(tender_parts.deposit, "
+        "excluded.deposit), value = coalesce(tender_parts.value, excluded.value) "
+        "WHERE tender_parts.deposit IS NULL AND excluded.deposit IS NOT NULL "
+        "OR tender_parts.value IS NULL AND excluded.value IS NOT NULL",
+    )
+
+
+def save_terms(db: psycopg.Connection, terms: list[Terms]) -> None:
+    rows = [
+        item._replace(conditions=Jsonb(item.conditions), criteria=Jsonb(item.criteria))
+        for item in terms
+        if item.conditions or item.criteria
+    ]
+    insert(db, "terms", rows, "(tender_id) DO NOTHING")
+
+
+def save_changes(db: psycopg.Connection, changes: list[Change]) -> None:
+    insert(db, "changes", changes, "(tender_id, published) DO NOTHING")
+
+
+def save_buyers(db: psycopg.Connection, buyers: list[Buyer]) -> None:
+    insert(
+        db,
+        "buyers",
+        {buyer.id: buyer for buyer in buyers}.values(),
+        "(id) DO UPDATE SET national_id = excluded.national_id, name = excluded.name",
+    )
+
+
+def move_deadlines(db: psycopg.Connection) -> None:
+    db.execute(MOVE_DEADLINES)
+    db.commit()
+
+
+def join_buyers(db: psycopg.Connection) -> None:
+    for query in JOIN_BUYERS:
+        db.execute(query)
+    db.commit()
+
+
+def forget_old(db: psycopg.Connection) -> None:
+    for table in ("terms", "reasons", "prices"):
+        db.execute(
+            f"DELETE FROM {table} USING tenders t WHERE t.id = tender_id AND t.deadline < now()"
+        )
+    for table, column in DATES.items():
+        db.execute(f"DELETE FROM {table} WHERE {column} < current_date - {KEEP_DAYS}")
+    db.commit()
+
+
+class BuyerBook:
+    def __init__(self, buyers: Iterable[tuple[int, str, str]]) -> None:
+        self.known: dict[str, dict[str, int]] = {}
+        self.add(buyers)
+
+    def add(self, buyers: Iterable[tuple[int, str, str]]) -> None:
+        for buyer, national, name in buyers:
+            self.known.setdefault(national, {})[name.casefold()] = buyer
+
+    def find(self, national: str | None, name: str) -> int | None:
+        if national is None:
+            return None
+        names = self.known.get(national, {})
+        buyers = set(names.values())
+        if len(buyers) == 1:
+            return buyers.pop()
+        return names.get(name.casefold(), OWN_BUYER_IDS + int(national) % OWN_BUYER_IDS)
+
+
+def read_buyers(db: psycopg.Connection) -> BuyerBook:
+    return BuyerBook(db.execute("SELECT id, national_id, name FROM buyers"))
 
 
 def save_results(db: psycopg.Connection, results: list[Result]) -> None:

@@ -1,17 +1,19 @@
 import { useCallback, useEffect, useState } from "react";
-import type { Filters, Sort } from "./types";
+import type { Filters, Sort, View } from "./types";
 
 export const NO_FILTERS: Filters = {
   q: "",
   industry: "",
   province: "",
   kind: "",
+  source: "",
   min_chance: "",
   sort: "newest",
   page: 1,
 };
 
 interface Address {
+  view: View;
   filters: Filters;
   tender: string | null;
   buyer: number | null;
@@ -20,12 +22,15 @@ interface Address {
 function read(): Address {
   const query = new URLSearchParams(window.location.search);
   const sort = query.get("sort");
+  const view = query.get("view");
   return {
+    view: view === "company" || view === "saved" ? view : "all",
     filters: {
       q: query.get("q") ?? "",
       industry: query.get("industry") ?? "",
       province: query.get("province") ?? "",
       kind: query.get("kind") ?? "",
+      source: query.get("source") ?? "",
       min_chance: query.get("min_chance") ?? "",
       sort: (["chance", "deadline", "newest"].includes(sort ?? "") ? sort : "newest") as Sort,
       page: Math.max(1, Number.parseInt(query.get("page") ?? "1", 10) || 1),
@@ -35,8 +40,9 @@ function read(): Address {
   };
 }
 
-function write({ filters, tender, buyer }: Address): string {
+function write({ view, filters, tender, buyer }: Address): string {
   const query = new URLSearchParams();
+  if (view !== "all") query.set("view", view);
   for (const [name, value] of Object.entries(filters)) {
     if (value !== NO_FILTERS[name as keyof Filters]) query.set(name, String(value));
   }
@@ -55,7 +61,8 @@ export function useAddress() {
   }, []);
 
   const filter = useCallback((change: Partial<Filters>) => {
-    const next = { filters: { ...read().filters, page: 1, ...change }, tender: null, buyer: null };
+    const now = read();
+    const next = { view: now.view, filters: { ...now.filters, page: 1, ...change }, tender: null, buyer: null };
     window.history.replaceState(null, "", write(next));
     setAddress(next);
   }, []);
@@ -67,6 +74,7 @@ export function useAddress() {
   }, []);
   const open = useCallback((tender: string | null) => go({ tender, buyer: null }), [go]);
   const openBuyer = useCallback((buyer: number | null) => go({ buyer }), [go]);
+  const show = useCallback((view: View) => go({ view, tender: null, buyer: null }), [go]);
 
-  return { ...address, filter, open, openBuyer };
+  return { ...address, filter, open, openBuyer, show };
 }

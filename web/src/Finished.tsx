@@ -1,4 +1,5 @@
-import { OFFERS, amount, countOf, day } from "./format";
+import { amount, countOf, day } from "./format";
+import { t } from "./text";
 import type { FinishedTender } from "./types";
 
 export function Finished({ tenders, showPlace }: { tenders: FinishedTender[]; showPlace: boolean }) {
@@ -6,15 +7,15 @@ export function Finished({ tenders, showPlace }: { tenders: FinishedTender[]; sh
     <ul className="finished">
       {tenders.map((item) => (
         <li key={item.id}>
-          <strong>{item.title}</strong>
+          <strong lang="pl">{item.title}</strong>
           <span>
             {showPlace && `${item.city ?? item.buyer}, `}
             {day(item.published)}
           </span>
           <span>
-            {countOf(item.offers, OFFERS)}
-            {item.winning !== null && `, wygrana: ${amount(item.winning)}`}
-            {item.parts > 1 && " (część 1)"}
+            {countOf(item.offers, t.offers)}
+            {item.winning !== null && `, ${t.winning(amount(item.winning))}`}
+            {item.parts > 1 && ` ${t.firstPart}`}
           </span>
         </li>
       ))}

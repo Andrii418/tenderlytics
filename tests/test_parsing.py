@@ -2,11 +2,18 @@ import pytest
 
 from tenderlytics.parsing import (
     amount,
+    clean,
+    conditions,
     cpv_code,
+    deposits,
     duration,
+    national_id,
+    parse_change,
     parse_results,
     parse_tender,
+    parse_terms,
     price_weight,
+    required_amount,
     to_text,
     yes,
 )
@@ -133,9 +140,104 @@ def test_durations(text, expected):
     assert duration(text) == expected
 
 
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        (" Gmina \n Sokółka, ", "Gmina Sokółka"),
+        (",, Budowa drogi” w Krakowie", "„Budowa drogi” w Krakowie"),
+        ("zadanie pn.:,,Szkoła''", "zadanie pn.:„Szkoła''"),
+        ("beton, żwir,, piasek", "beton, żwir,, piasek"),
+        (" ,; ", None),
+        (None, None),
+    ],
+)
+def test_untidy_text_is_cleaned(text, found):
+    assert clean(text) == found
+
+
 def test_small_helpers():
     assert to_text("<style>x</style><b>Zażółć</b>&nbsp; gęślą") == "Zażółć gęślą"
     assert cpv_code("90910000-9 (Usługi sprzątania)") == "90910000"
     assert yes("6.4.) Zamawiający wymaga wadium: Tak 6.5.) Inne: Nie", "6.4") is True
     assert yes("6.4.) Zamawiający wymaga wadium: być może", "6.4") is None
     assert price_weight("Kryterium 1 4.3.5.) Nazwa: Jakość 4.3.6.) Waga: 40") is None
+
+
+@pytest.mark.parametrize(
+    ("text", "parts", "found"),
+    [
+        ("wadium w wysokości: 6.000,00 PLN (słownie: sześć tysięcy)", 1, {1: 6000}),
+        ("wadium w kwocie 5 800 zł do 20 stycznia 2027 r.", 1, {1: 5800}),
+        ("Część 1 – 2 000 zł (dwa tysiące), Część 2 – 1.500,50 zł", 2, {1: 2000, 2: 1500}),
+        ("Zadanie nr 2 - 900 zł", 3, {2: 900}),
+        ("Wadium w wysokości 1% ceny", 1, {}),
+    ],
+)
+def test_deposits(text, parts, found):
+    assert deposits(text, parts) == found
+
+
+def test_required_amount_is_the_largest_one():
+    text = "ubezpieczenie 100 000zł, robota za 1.250.000,00 zł oraz obrót 1,5 mln zł w 2026 r."
+    assert required_amount(text) == 1_500_000
+    assert required_amount("Art. 109 ust. 1 pkt 4, 5000 sztuk") is None
+
+
+def test_conditions_are_split_by_kind():
+    text = (
+        "Wykonawca musi spełnić: 1) zdolności do występowania w obrocie gospodarczym: "
+        "Zamawiający nie stawia warunku w tym zakresie. 2) sytuacji ekonomicznej lub finansowej: "
+        "ubezpieczenie na 100 000 zł. 3) zdolności technicznej lub zawodowej: dwie takie usługi."
+    )
+    assert conditions(text) == [
+        {"kind": "register", "needed": False, "text": ""},
+        {"kind": "finance", "needed": True, "text": "ubezpieczenie na 100 000 zł"},
+        {"kind": "experience", "needed": True, "text": "dwie takie usługi"},
+    ]
+    assert conditions("Zamawiający nie stawia warunków.") == []
+    assert [item["kind"] for item in conditions("Koncesja na ochronę osób")] == ["other"]
+
+
+def test_first_deadline_comes_from_the_text():
+    body = TENDER + "SEKCJA VIII 8.1.) Termin składania ofert: 2026-06-15 10:00 8.2.) Miejsce"
+    tender = parse_tender(notice(body))[0]
+    assert tender.first_deadline.isoformat() == "2026-06-15T10:00:00+02:00"
+    assert tender.deadline == "2026-06-20T08:00:00Z"
+
+
+def test_terms_hold_the_criteria_of_the_first_part():
+    terms = parse_terms(notice(TENDER))
+    assert terms.criteria == [
+        {"name": "Cena", "weight": 60},
+        {"name": "Gwarancja", "weight": 40},
+    ]
+
+
+CHANGE = """
+SEKCJA III ZMIANA OGŁOSZENIA 3.1.) Nazwa zmienianego ogłoszenia: Ogłoszenie o zamówieniu
+3.2.) Numer: 1 3.4.) Identyfikator sekcji: SEKCJA VIII - PROCEDURA
+3.4.1.) Opis zmiany, w tym tekst, który należy dodać lub zmienić: 8.1. Termin składania ofert
+Przed zmianą: 2026-12-30 15:00 Po zmianie: 2027-01-05 10:00
+"""
+
+
+def test_changed_deadline():
+    change = parse_change(notice(CHANGE))
+    assert change.tender_id == TENDER_ID
+    assert change.deadline.isoformat() == "2027-01-05T10:00:00+01:00"
+    assert parse_change(notice(CHANGE.split("3.4.1")[0])).deadline is None
+    result = CHANGE.replace("Ogłoszenie o zamówieniu", "Ogłoszenie o wyniku postępowania")
+    assert parse_change(notice(result)) is None
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("REGON: 000319150, NIP: 5261673166", "5261673166"),
+        ("526-167-31-66", "5261673166"),
+        ("REGON 016387044", "016387044"),
+        ("brak", None),
+    ],
+)
+def test_national_id(text, found):
+    assert national_id(text) == found

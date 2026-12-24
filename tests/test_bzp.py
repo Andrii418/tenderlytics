@@ -42,15 +42,15 @@ def test_only_the_chosen_day_is_requested():
 
 def test_requests_are_spaced_out(waits):
     client = board(lambda request: httpx.Response(200, json=[]))
-    client.page({})
-    client.page({})
+    client.ask("GET", "https://example.test")
+    client.ask("GET", "https://example.test")
     assert waits[0] == 0
     assert bzp.SECONDS_BETWEEN_REQUESTS - 0.5 < waits[1] <= bzp.SECONDS_BETWEEN_REQUESTS
 
 
 def test_refusal_means_a_long_break(waits):
     answers = iter([httpx.Response(403), httpx.Response(200, json=[])])
-    assert board(lambda request: next(answers)).page({}) == []
+    assert board(lambda request: next(answers)).ask("GET", "https://example.test") == []
     assert bzp.SECONDS_AFTER_REFUSAL in waits
 
 
@@ -62,7 +62,7 @@ def test_program_gives_up_when_it_is_still_refused():
         return httpx.Response(403)
 
     with pytest.raises(httpx.HTTPStatusError):
-        board(answer).page({})
+        board(answer).ask("GET", "https://example.test")
     assert len(calls) == bzp.ATTEMPTS
 
 
@@ -74,5 +74,5 @@ def test_wrong_request_is_not_repeated():
         return httpx.Response(400)
 
     with pytest.raises(httpx.HTTPStatusError):
-        board(answer).page({})
+        board(answer).ask("GET", "https://example.test")
     assert len(calls) == 1

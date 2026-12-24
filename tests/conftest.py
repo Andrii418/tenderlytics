@@ -23,7 +23,8 @@ def database_url() -> str:
     with db:
         db.execute("DROP MATERIALIZED VIEW IF EXISTS market")
         db.execute(
-            "DROP TABLE IF EXISTS forecasts, tender_parts, tenders, results, downloads, models"
+            "DROP TABLE IF EXISTS forecasts, tender_parts, tenders, results, downloads, models, "
+            "buyers, changes, terms, reasons, prices"
         )
         create_schema(db)
         save_tenders(

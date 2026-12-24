@@ -1,9 +1,14 @@
+import type { Language } from "./text";
+
 export type Kind = "Works" | "Delivery" | "Services";
 export type Sort = "chance" | "deadline" | "newest";
 
+export type Source = "BZP" | "TED";
+export type View = "all" | "company" | "saved";
+
 export interface Option {
   id: string;
-  name: string;
+  name: Record<Language, string>;
   tenders?: number;
 }
 
@@ -11,7 +16,27 @@ export interface FilterOptions {
   industries: Option[];
   provinces: Option[];
   kinds: Option[];
+  sources: Option[];
 }
+
+export interface Names {
+  industries: Map<string, string>;
+  provinces: Map<string, string>;
+  kinds: Map<string, string>;
+}
+
+export interface Match {
+  id: string;
+  title: string;
+  city: string | null;
+  cpv: string;
+  province: string | null;
+  kind: Kind;
+  source: Source;
+  chance: number;
+}
+
+export type Words = Record<string, [rarity: number, categories: Record<string, number>]>;
 
 export interface Tender {
   id: string;
@@ -23,7 +48,9 @@ export interface Tender {
   industry: string | null;
   published: string;
   deadline: string | null;
+  first_deadline: string | null;
   parts: number;
+  source: Source;
   chance: number | null;
 }
 
@@ -39,9 +66,27 @@ export interface TenderPart {
   description: string | null;
   duration: number | null;
   price_weight: number | null;
+  deposit: number | null;
   chance: number | null;
   offers: number | null;
   cancelled: boolean | null;
+  winning: number | null;
+  low: number | null;
+  middle: number | null;
+  high: number | null;
+}
+
+export type Reason = "subject" | "buyer" | "region" | "size" | "time" | "terms";
+
+export interface Criterion {
+  name: string;
+  weight: number;
+}
+
+export interface Condition {
+  kind: "register" | "licence" | "finance" | "experience" | "other";
+  needed: boolean;
+  text: string;
 }
 
 export interface FinishedTender {
@@ -65,10 +110,16 @@ export interface OfferSummary {
 export interface TenderDetails extends Tender {
   notice_id: string;
   number: string;
-  buyer_id: number;
+  buyer_id: number | null;
   eu_funded: boolean | null;
   deposit: boolean | null;
   security: boolean | null;
+  conditions: Condition[] | null;
+  criteria: Criterion[] | null;
+  reasons: Record<Reason, number> | null;
+  changed: string[] | null;
+  region: number | null;
+  averages: { everywhere: number | null; industry: number | null };
   all_parts: TenderPart[];
   similar: OfferSummary & { exact: boolean; finished: FinishedTender[] };
   buyer_history: { tenders: number; small: number | null; single: number | null };
@@ -91,7 +142,6 @@ export interface BuyerProfile {
 
 export interface Province {
   id: string;
-  name: string;
   open: number;
   tenders: number;
   small: number | null;
@@ -139,6 +189,10 @@ export interface Report {
     tested_on: { from: string; to: string; tenders: number; levels: { small: number } };
     industry_average: Scores;
     model: Scores;
+    sources?: Partial<
+      Record<Source, { tenders: number; settled: number; small: number; model: Scores }>
+    >;
+    prices?: { tenders: number; shown: number; inside: number } | null;
   } | null;
 }
 
@@ -147,6 +201,7 @@ export interface Filters {
   industry: string;
   province: string;
   kind: string;
+  source: string;
   min_chance: string;
   sort: Sort;
   page: number;

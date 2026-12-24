@@ -1,37 +1,69 @@
+import { language, t } from "./text";
 import type { FilterOptions, Filters, Option, Sort } from "./types";
-
-const CHANCES = [
-  { value: "", label: "Wszystkie" },
-  { value: "0.6", label: "od 60%" },
-  { value: "0.8", label: "od 80%" },
-];
 
 interface Props {
   filters: Filters;
   options: FilterOptions | null;
+  company: boolean;
   onChange: (change: Partial<Filters>) => void;
 }
 
-export function FilterBar({ filters, options, onChange }: Props) {
+export function FilterBar({ filters, options, company, onChange }: Props) {
+  const chances = [
+    { value: "", label: t.everyChance },
+    { value: "0.6", label: t.chanceFrom("60%") },
+    { value: "0.8", label: t.chanceFrom("80%") },
+  ];
   return (
-    <form className="filters" role="search" onSubmit={(event) => event.preventDefault()}>
-      <label className="search">
-        Szukaj
-        <input
-          type="search"
-          value={filters.q}
-          maxLength={100}
-          placeholder="np. sprzątanie, szkoła, Tarnów"
-          onChange={(event) => onChange({ q: event.target.value })}
-        />
-      </label>
-      <Choice label="Branża" all="Wszystkie branże" value={filters.industry} options={options?.industries} onChange={(industry) => onChange({ industry })} />
-      <Choice label="Województwo" all="Cała Polska" value={filters.province} options={options?.provinces} onChange={(province) => onChange({ province })} />
-      <Choice label="Rodzaj" all="Każdy rodzaj" value={filters.kind} options={options?.kinds} onChange={(kind) => onChange({ kind })} />
+    <form
+      className={company ? "filters fewer" : "filters"}
+      role="search"
+      onSubmit={(event) => event.preventDefault()}
+    >
+      {!company && (
+        <label className="search">
+          {t.search}
+          <input
+            type="search"
+            value={filters.q}
+            maxLength={100}
+            placeholder={t.searchHint}
+            onChange={(event) => onChange({ q: event.target.value })}
+          />
+        </label>
+      )}
+      <Choice
+        label={t.industry}
+        all={t.everyIndustry}
+        value={filters.industry}
+        options={options?.industries}
+        onChange={(industry) => onChange({ industry })}
+      />
+      <Choice
+        label={t.province}
+        all={t.country}
+        value={filters.province}
+        options={options?.provinces}
+        onChange={(province) => onChange({ province })}
+      />
+      <Choice
+        label={t.kind}
+        all={t.everyKind}
+        value={filters.kind}
+        options={options?.kinds}
+        onChange={(kind) => onChange({ kind })}
+      />
+      <Choice
+        label={t.source}
+        all={t.everySource}
+        value={filters.source}
+        options={options?.sources}
+        onChange={(source) => onChange({ source })}
+      />
       <fieldset>
-        <legend>Szansa na małą konkurencję</legend>
+        <legend>{t.lowCompetition}</legend>
         <div className="switch">
-          {CHANCES.map(({ value, label }) => (
+          {chances.map(({ value, label }) => (
             <label key={value}>
               <input
                 type="radio"
@@ -44,14 +76,16 @@ export function FilterBar({ filters, options, onChange }: Props) {
           ))}
         </div>
       </fieldset>
-      <label>
-        Kolejność
-        <select value={filters.sort} onChange={(event) => onChange({ sort: event.target.value as Sort })}>
-          <option value="newest">Najnowsze</option>
-          <option value="deadline">Najbliższy termin</option>
-          <option value="chance">Największa szansa</option>
-        </select>
-      </label>
+      {!company && (
+        <label>
+          {t.order}
+          <select value={filters.sort} onChange={(event) => onChange({ sort: event.target.value as Sort })}>
+            <option value="newest">{t.newest}</option>
+            <option value="deadline">{t.soonest}</option>
+            <option value="chance">{t.bestChance}</option>
+          </select>
+        </label>
+      )}
     </form>
   );
 }
@@ -65,14 +99,17 @@ interface ChoiceProps {
 }
 
 function Choice({ label, all, value, options = [], onChange }: ChoiceProps) {
+  const shown = options
+    .filter(({ id, tenders }) => tenders !== 0 || id === value)
+    .sort((a, b) => a.name[language].localeCompare(b.name[language], t.locale));
   return (
     <label>
       {label}
       <select value={value} onChange={(event) => onChange(event.target.value)}>
         <option value="">{all}</option>
-        {options.map(({ id, name, tenders }) => (
+        {shown.map(({ id, name, tenders }) => (
           <option key={id} value={id}>
-            {tenders === undefined ? name : `${name} (${tenders})`}
+            {tenders === undefined ? name[language] : `${name[language]} (${tenders})`}
           </option>
         ))}
       </select>

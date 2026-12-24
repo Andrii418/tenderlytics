@@ -62,11 +62,14 @@ def test_nothing_checked_yet(db):
 def test_first_forecast_never_changes(database_url):
     with psycopg.connect(database_url) as db:
         db.execute("DELETE FROM forecasts")
-        db.execute("INSERT INTO forecasts VALUES (%s, 1, 0.123, 0.4, 0.477)", (OPEN,))
-        assert save_forecasts(db, load_model()) == 1
+        db.execute("INSERT INTO forecasts VALUES (%s, 1, 5, 0.4, 0.477)", (OPEN,))
+        assert save_forecasts(db, load_model()) == 2
         assert save_forecasts(db, load_model()) == 0
         found = db.execute("SELECT small FROM forecasts WHERE tender_id = %s", (OPEN,)).fetchall()
-        assert found == [(pytest.approx(0.123),)]
+        assert found == [(5,)]
+        reasons = dict(db.execute("SELECT tender_id::text, reasons FROM reasons").fetchall())
+        assert reasons[OPEN] == {}
+        assert reasons[PARTED]
 
 
 def test_tender_with_a_result_is_no_longer_open(db):

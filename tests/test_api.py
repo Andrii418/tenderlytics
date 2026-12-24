@@ -1,14 +1,23 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from xml.etree import ElementTree
 
 import psycopg
 import pytest
-from factories import CLOSED, NOW, OPEN, PARTED, make_result
+from factories import CLOSED, NOW, OPEN, PARTED, make_result, make_tender
 from fastapi.testclient import TestClient
 
 from tenderlytics import api
-from tenderlytics.database import insert, save_results
-from tenderlytics.feed import build_feed
+from tenderlytics.database import (
+    MOVE_DEADLINES,
+    insert,
+    move_deadlines,
+    save_changes,
+    save_results,
+    save_tenders,
+    save_terms,
+)
+from tenderlytics.feed import build_feed, calendar_line
+from tenderlytics.parsing import Change, Terms
 
 
 @pytest.fixture(scope="module")
@@ -77,6 +86,7 @@ def test_details_explain_the_forecast(client):
     assert similar["prices"] == [1000, 1000, 1000]
     assert tender["buyer_history"]["tenders"] == 4
     assert tender["buyer_history"]["small"] == pytest.approx(0.75)
+    assert tender["averages"] == pytest.approx({"everywhere": 0.75, "industry": 0.75})
 
 
 def test_every_part_has_its_own_chance(client):
@@ -93,10 +103,10 @@ def test_wrong_requests(client):
 
 def test_filter_options_and_report(client):
     options = client.get("/api/filters").json()
-    assert {option["id"]: option["tenders"] for option in options["industries"]} == {
-        "90": 1,
-        "39": 1,
-    }
+    used = {item["id"]: item["tenders"] for item in options["industries"] if item["tenders"]}
+    assert used == {"90": 1, "39": 1}
+    names = {item["id"]: item["name"] for item in options["provinces"]}
+    assert names["PL12"] == {"pl": "małopolskie", "en": "Lesser Poland"}
     assert client.get("/api/report").json()["open"] == 2
     assert client.get("/api/health").json() == {"status": "ok"}
 
@@ -110,12 +120,17 @@ def test_feed_contains_new_tenders_for_the_filters(client):
     assert [item.findtext("title") for item in items] == ["40%: Dostawa mebli: ŁÓŻKA"]
     assert items[0].findtext("link") == f"http://testserver/?tender={PARTED}"
     assert len(ElementTree.fromstring(client.get("/api/feed").content).findall(".//item")) == 2
+    english = ElementTree.fromstring(client.get("/api/feed?industry=39&lang=en").content)
+    assert english.findtext("channel/title") == "Tenderlytics: Furniture and furnishings"
+    assert "Chance of at most 2 offers: 40%" in english.findtext(".//item/description")
 
 
 def test_feed_survives_strange_characters():
     tender = {"id": OPEN, "title": "Remont \x0b<b> & \x00", "buyer": "Urząd", "city": None}
     tender |= {"chance": 0.5, "published": NOW, "deadline": NOW}
-    item = ElementTree.fromstring(build_feed("http://site/", "Nowe", [tender])).find(".//item")
+    item = ElementTree.fromstring(build_feed("http://site/", "Nowe", [tender], "pl")).find(
+        ".//item"
+    )
     assert item.findtext("title") == "50%: Remont <b> & "
 
 
@@ -138,7 +153,6 @@ def test_map_shows_every_province(client):
     assert len(provinces) == 16
     assert provinces["PL12"] == {
         "id": "PL12",
-        "name": "małopolskie",
         "open": 1,
         "tenders": 40,
         "small": 0.75,
@@ -156,6 +170,90 @@ def test_newer_result_replaces_the_older_one(database_url):
         save_results(db, [make_result(900, 2, published=NOW - timedelta(days=60))])
         found = db.execute("SELECT offers FROM results WHERE tender_id = %s", (newer.tender_id,))
         assert found.fetchone() == (5,)
+        db.rollback()
+
+
+def test_tenders_can_be_limited_to_one_source(client):
+    assert client.get("/api/tenders?source=BZP").json()["total"] == 2
+    assert client.get("/api/tenders?source=TED").json()["total"] == 0
+    assert client.get("/api/tenders?source=XYZ").status_code == 422
+
+
+def test_chosen_tenders_keep_their_order_and_include_closed_ones(client):
+    found = client.get(f"/api/chosen?id={CLOSED}&id={PARTED}&id={OPEN}").json()
+    assert [tender["id"] for tender in found] == [CLOSED, PARTED, OPEN]
+    assert client.get("/api/chosen").status_code == 422
+    assert client.get("/api/chosen?id=1").status_code == 422
+
+
+def test_calendar_has_deadlines(client):
+    response = client.get(f"/api/calendar.ics?id={OPEN}&id={PARTED}&lang=en")
+    assert response.headers["content-type"].startswith("text/calendar")
+    text = response.content.decode()
+    assert text.count("BEGIN:VEVENT") == 2
+    assert f"URL:http://testserver/?tender={OPEN}\r\n" in text
+    assert "SUMMARY:Offer deadline: Sprzątanie szkoły 100%" in text
+
+
+def test_calendar_escapes_text_and_folds_long_lines():
+    line = calendar_line("SUMMARY", "Dostawa; łóżka, szafy\n" + "ą" * 80)
+    assert line.startswith("SUMMARY:Dostawa\\; łóżka\\, szafy\\n")
+    pieces = line.split("\r\n")
+    assert all(len(piece.encode()) <= 75 for piece in pieces)
+    assert "".join([pieces[0], *(piece[1:] for piece in pieces[1:])]).count("ą") == 80
+
+
+def test_matches_hold_only_what_the_browser_needs(client):
+    found = {tender["id"]: tender for tender in client.get("/api/matches").json()}
+    assert found.keys() == {OPEN, PARTED}
+    assert found[OPEN] == {
+        "id": OPEN,
+        "title": "Sprzątanie szkoły 100%",
+        "city": "Tarnów",
+        "cpv": "90910000",
+        "province": "PL12",
+        "kind": "Services",
+        "source": "BZP",
+        "chance": 0.9,
+    }
+    assert client.get("/api/words").json()["sprzat"][1]
+
+
+def test_changed_deadline_and_terms_are_shown(client, database_url):
+    before = client.get(f"/api/tenders/{OPEN}").json()
+    assert (before["first_deadline"], before["changed"], before["conditions"]) == (None,) * 3
+    later, first = NOW + timedelta(days=20), NOW + timedelta(days=5)
+    with psycopg.connect(database_url) as db:
+        save_changes(db, [Change(OPEN, NOW - timedelta(days=2), None), Change(OPEN, NOW, later)])
+        save_terms(db, [Terms(OPEN, [], [{"name": "Cena", "weight": 60}])])
+        save_tenders(db, [make_tender(OPEN, "Inny tytuł", 99, first_deadline=first)], [])
+        move_deadlines(db)
+        save_tenders(db, [make_tender(OPEN, "Inny tytuł", 99, first_deadline=later)], [])
+        move_deadlines(db)
+    after = client.get(f"/api/tenders/{OPEN}").json()
+    assert datetime.fromisoformat(after["deadline"]) == later
+    assert datetime.fromisoformat(after["first_deadline"]) == NOW + timedelta(days=5)
+    assert len(after["changed"]) == 2
+    assert after["criteria"] == [{"name": "Cena", "weight": 60}]
+
+
+def test_original_version_of_a_notice_sets_the_first_deadline(database_url):
+    name = "00000000-0000-4000-8000-000000000050"
+    original = make_tender(name, "Dostawa", 3, first_deadline=NOW + timedelta(days=3))
+    later = make_tender(
+        name, "Dostawa", 9, published=NOW, first_deadline=NOW + timedelta(days=9), source="TED"
+    )
+    with psycopg.connect(database_url) as db:
+        for versions in ([later, original], [original, later]):
+            db.execute("DELETE FROM tenders WHERE id = %s", (name,))
+            save_changes(db, [Change(name, NOW, later.deadline)])
+            for version in versions:
+                save_tenders(db, [version], [])
+            db.execute(MOVE_DEADLINES)
+            found = db.execute(
+                "SELECT published, first_deadline, deadline FROM tenders WHERE id = %s", (name,)
+            ).fetchone()
+            assert found == (original.published, original.first_deadline, later.deadline)
         db.rollback()
 
 

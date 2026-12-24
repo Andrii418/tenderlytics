@@ -1,4 +1,5 @@
 import { percent } from "./format";
+import { t } from "./text";
 
 const LABELS = ["0", "1", "2", "3", "4", "5", "6+"];
 const SMALL = 3;
@@ -9,7 +10,7 @@ export function OffersChart({ shares, of }: { shares: number[]; of: string }) {
   return (
     <figure className="chart">
       <figcaption>
-        <span className="key" /> 0–2 oferty: <b>{percent(small)}</b> {of}
+        <span className="key" /> {t.chartSmall} <b>{percent(small)}</b> {of}
       </figcaption>
       <ol>
         {shares.map((share, offers) => (
@@ -18,12 +19,12 @@ export function OffersChart({ shares, of }: { shares: number[]; of: string }) {
             <span className="bar" style={{ height: `${(share / highest) * 100}%` }} />
             <span className="tick">
               {LABELS[offers]}
-              <span className="hidden"> ofert: {percent(share)}</span>
+              <span className="hidden">{t.chartValue(percent(share))}</span>
             </span>
           </li>
         ))}
       </ol>
-      <p aria-hidden="true">liczba ofert</p>
+      <p aria-hidden="true">{t.chartOffers}</p>
     </figure>
   );
 }

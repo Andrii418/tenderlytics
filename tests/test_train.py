@@ -7,9 +7,18 @@ import psycopg
 import pytest
 
 from tenderlytics import retrain, store
-from tenderlytics.features import build_features
+from tenderlytics.features import build_features, limit_parts
 from tenderlytics.model import CompetitionModel
-from tenderlytics.train import IndustryAverage, evaluate, fit, scores, tender_weights
+from tenderlytics.train import (
+    IndustryAverage,
+    evaluate,
+    evaluate_prices,
+    fit,
+    prices_are_useful,
+    scores,
+    settled,
+    tender_weights,
+)
 
 
 @pytest.fixture(scope="module")
@@ -21,11 +30,12 @@ def market():
     )
     buyer = random.integers(0, 20, size)
     offers = np.array([1, 4, 9])[buyer % 3]
+    title = random.choice(["remont szkoły", "dostawa leków", "budowa drogi"], size)
     return pd.DataFrame(
         {
             "tender_id": [f"t{number}" for number in range(size)],
             "part": 1,
-            "title": random.choice(["remont szkoły", "dostawa leków", "budowa drogi"], size),
+            "title": title,
             "description": random.choice(["wymiana okien", "zakup sprzętu", "prace"], size),
             "kind": "Works",
             "procedure": "1.1.1",
@@ -33,6 +43,7 @@ def market():
             "buyer_id": buyer,
             "buyer_sector": "Zdrowie",
             "province": "PL12",
+            "source": "BZP",
             "published": published,
             "deadline": published + pd.Timedelta(days=15),
             "parts": 1,
@@ -41,10 +52,14 @@ def market():
             "security": True,
             "conditions": True,
             "value": None,
+            "deposit_amount": None,
+            "required_amount": None,
             "duration": 30,
             "price_weight": 60.0,
             "offers": offers.astype(float),
             "result_published": published + pd.Timedelta(days=30),
+            "winning": np.where(title == "budowa drogi", 90_000, 1000)
+            * random.uniform(0.9, 1.1, size),
         }
     )
 
@@ -55,6 +70,37 @@ def test_model_finds_what_the_average_cannot_see(market):
     report = evaluate(market, features, date(2026, 8, 1), date(2026, 10, 1))
     assert report["industry_average"]["accuracy"] < 0.5
     assert report["model"]["accuracy"] > 0.95
+    assert report["sources"]["BZP"]["tenders"] == report["tested_on"]["tenders"]
+    assert report["prices"]["shown"] > 0.95
+    assert report["prices"]["inside"] > 0.75
+    assert prices_are_useful(report)
+
+
+def test_unpredictable_prices_are_not_shown(market):
+    random = np.random.default_rng(2)
+    wild = market.assign(winning=10 ** random.uniform(3, 7, len(market)))
+    features = build_features(wild, wild.assign(published=wild["result_published"]))
+    prices = evaluate_prices(wild, features, date(2026, 8, 1), date(2026, 10, 1))
+    assert prices["shown"] < 0.05
+    assert not prices_are_useful({"prices": prices})
+
+
+def test_reasons_point_to_what_decides(market):
+    features = build_features(market, market.assign(published=market["result_published"]))
+    model = fit(market, features)
+    late = market.tail(300)
+    reasons = model.explain(late, features.loc[late.index])
+    few, many = late["offers"] == 1, late["offers"] == 9
+    assert reasons.loc[few, "buyer"].mean() > 0.3
+    assert reasons.loc[many, "buyer"].mean() < -0.1
+    assert reasons["time"].abs().max() < 0.1
+    chances = model.predict_proba(late, features.loc[late.index])[:, 0]
+    assert reasons["chance"].to_numpy() == pytest.approx(chances)
+
+
+def test_large_tenders_do_not_dominate_the_training():
+    parts = pd.DataFrame({"tender_id": ["a"] * 50 + ["b"] * 2, "part": [*range(50), 1, 2]})
+    assert limit_parts(parts)["tender_id"].value_counts().to_dict() == {"a": 10, "b": 2}
 
 
 def test_training_never_sees_results_published_after_the_cutoff(market):
@@ -63,6 +109,17 @@ def test_training_never_sees_results_published_after_the_cutoff(market):
     late = market["result_published"] >= pd.Timestamp("2026-08-01", tz="UTC")
     known = market[~late]
     assert before["trained_on"]["tenders"] == len(known)
+
+
+def test_report_says_how_many_tenders_already_have_a_result():
+    parts = pd.DataFrame(
+        {
+            "source": ["BZP", "BZP", "TED", "TED", "TED"],
+            "tender_id": ["a", "a", "b", "c", "c"],
+            "result_published": pd.to_datetime([None, "2026-10-01", None, "2026-10-02", None]),
+        }
+    )
+    assert settled(parts).to_dict() == {"BZP": 1, "TED": 0.5}
 
 
 def test_every_tender_counts_once():
@@ -105,8 +162,9 @@ def test_monthly_check_puts_the_better_model_in_use(database_url, market, monkey
     monkeypatch.setattr(retrain, "connect", lambda: psycopg.connect(database_url))
     monkeypatch.setattr(retrain, "current_model", lambda db: None)
     monkeypatch.setattr(retrain, "read_frame", lambda db, query: market)
+    monkeypatch.setattr(retrain, "read_history", lambda db: market)
     monkeypatch.setattr(retrain, "evaluate", lambda *_: {"created": datetime.now(UTC).isoformat()})
-    monkeypatch.setattr(retrain, "fit", lambda *_: CompetitionModel())
+    monkeypatch.setattr(retrain, "fit_all", lambda *_: CompetitionModel())
     answers = iter([False, True])
     monkeypatch.setattr(retrain, "newer_is_better", lambda *_: next(answers))
     with psycopg.connect(database_url, autocommit=True) as db:

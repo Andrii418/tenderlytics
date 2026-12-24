@@ -1,60 +1,56 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { flushSync } from "react-dom";
-import { ApiError, getFilterOptions, getReport, getTenders, getTrack } from "./api";
+import { getFilterOptions, getReport, getTrack } from "./api";
 import { Buyer } from "./Buyer";
+import { Company } from "./Company";
+import { CompanyField } from "./CompanyField";
 import { Details } from "./Details";
-import { Feed } from "./Feed";
 import { FilterBar } from "./FilterBar";
-import { TENDERS, count, countOf } from "./format";
+import { countOf } from "./format";
 import { MarketMap } from "./MarketMap";
 import { Quality } from "./Quality";
-import { TenderList } from "./TenderList";
-import type { FilterOptions, Report, TenderPage, Track } from "./types";
-import { NO_FILTERS, useAddress } from "./useAddress";
+import { SavedList } from "./SavedList";
+import { Search } from "./Search";
+import { language, t } from "./text";
+import type { FilterOptions, Names, Option, Report, Track, View } from "./types";
+import { useAddress } from "./useAddress";
+import { useCompany } from "./useCompany";
+import { useSaved } from "./useSaved";
 
-export function App() {
-  const { filters, tender, buyer, filter, open, openBuyer } = useAddress();
+const namesOf = (options: Option[] = []) => new Map(options.map(({ id, name }) => [id, name[language]]));
+
+export function App({ onLanguage }: { onLanguage: () => void }) {
+  const { view, filters, tender, buyer, filter, open, openBuyer, show } = useAddress();
+  const { saved, toggle } = useSaved();
+  const [company, setCompany] = useCompany();
   const [options, setOptions] = useState<FilterOptions | null>(null);
   const [report, setReport] = useState<Report | null>(null);
   const [track, setTrack] = useState<Track | null>(null);
-  const [page, setPage] = useState<TenderPage | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [attempt, setAttempt] = useState(0);
-  const query = JSON.stringify(filters);
 
   useEffect(() => {
     getFilterOptions().then(setOptions, () => setOptions(null));
     getReport().then(setReport, () => setReport(null));
     getTrack().then(setTrack, () => setTrack(null));
-  }, [attempt]);
+  }, []);
 
-  useEffect(() => {
-    const control = new AbortController();
-    const timer = setTimeout(() => {
-      getTenders(JSON.parse(query), control.signal).then(
-        (found) => {
-          setPage(found);
-          setFailed(false);
-        },
-        (error: unknown) => {
-          if (!control.signal.aborted) setFailed(error instanceof ApiError || error instanceof TypeError);
-        },
-      );
-    }, 200);
-    return () => {
-      clearTimeout(timer);
-      control.abort();
-    };
-  }, [query, attempt]);
-
-  const names = new Map(options?.industries.map(({ id, name }) => [id, name]));
-  const provinces = new Map(options?.provinces.map(({ id, name }) => [id, name]));
-  const goTo = (number: number) => {
-    filter({ page: number });
-    document.getElementById("results")?.scrollIntoView();
-  };
+  const names: Names = useMemo(
+    () => ({
+      industries: namesOf(options?.industries),
+      provinces: namesOf(options?.provinces),
+      kinds: namesOf(options?.kinds),
+    }),
+    [options],
+  );
   const closeBuyer = useCallback(() => openBuyer(null), [openBuyer]);
   const closeTender = useCallback(() => open(null), [open]);
+
+  const size = Object.keys(saved).length;
+  const views: [View, string][] = [
+    ["all", t.viewAll],
+    ["company", t.viewCompany],
+    ["saved", size > 0 ? `${t.viewSaved} (${size})` : t.viewSaved],
+  ];
+  const list = { names, selected: tender, saved, onOpen: open, onSave: toggle };
 
   return (
     <>
@@ -63,85 +59,64 @@ export function App() {
           <img src="/icon.svg" alt="" width="28" height="28" />
           Tenderlytics
         </a>
-        <nav aria-label="Na tej stronie">
+        <nav aria-label={t.onThisPage}>
           <a href="#mapa" onClick={() => (tender || buyer) && flushSync(closeTender)}>
-            Mapa
+            {t.mapLink}
           </a>
-          <a href="#prognoza">Jak działa prognoza</a>
+          <a href="#prognoza">{t.forecastLink}</a>
+          <button type="button" lang={language === "pl" ? "en" : "pl"} onClick={onLanguage}>
+            {t.otherLanguage}
+          </button>
         </nav>
       </header>
 
       <main>
         <section className="intro">
-          <h1>Przetargi, w których masz mniej rywali</h1>
-          <p>
-            Prognoza liczby ofert dla{" "}
-            {report ? countOf(report.open, ["otwartego przetargu", "otwartych przetargów", "otwartych przetargów"]) : "otwartych przetargów"}{" "}
-            z Biuletynu Zamówień Publicznych.
-          </p>
+          <h1>{t.heading}</h1>
+          <p>{t.intro(report ? countOf(report.open, t.openTenders) : t.someOpenTenders)}</p>
         </section>
 
-        <FilterBar filters={filters} options={options} onChange={filter} />
+        <nav className="views" aria-label={t.views}>
+          {views.map(([id, name]) => (
+            <button key={id} type="button" aria-current={id === view || undefined} onClick={() => show(id)}>
+              {name}
+            </button>
+          ))}
+        </nav>
+
+        {view === "company" && <CompanyField text={company} onChange={setCompany} />}
+        {view !== "saved" && (
+          <FilterBar filters={filters} options={options} company={view === "company"} onChange={filter} />
+        )}
 
         <div className="columns" id="results">
-          <section className="results" aria-label="Przetargi">
-            {failed ? (
-              <div className="message" role="alert">
-                <p>Nie udało się wczytać przetargów.</p>
-                <button type="button" onClick={() => setAttempt(attempt + 1)}>
-                  Spróbuj ponownie
-                </button>
-              </div>
-            ) : !page ? (
-              <p className="message" role="status">
-                Wczytuję przetargi…
-              </p>
-            ) : page.total === 0 ? (
-              <div className="message">
-                <p>Żaden otwarty przetarg nie pasuje do tych filtrów.</p>
-                <button type="button" onClick={() => filter(NO_FILTERS)}>
-                  Wyczyść filtry
-                </button>
-              </div>
+          <section className="results" aria-label={t.results}>
+            {view === "company" ? (
+              <Company text={company} filters={filters} {...list} />
+            ) : view === "saved" ? (
+              <SavedList {...list} />
             ) : (
-              <>
-                <div className="above">
-                  <p role="status">{countOf(page.total, TENDERS)}</p>
-                  <Feed filters={filters} label="Powiadamiaj o nowych" />
-                </div>
-                <TenderList tenders={page.tenders} industries={names} selected={tender} onOpen={open} />
-                {page.pages > 1 && (
-                  <nav className="pages" aria-label="Strony">
-                    <button type="button" disabled={page.page <= 1} onClick={() => goTo(page.page - 1)}>
-                      Poprzednia
-                    </button>
-                    <span>
-                      {count(page.page)} z {count(page.pages)}
-                    </span>
-                    <button type="button" disabled={page.page >= page.pages} onClick={() => goTo(page.page + 1)}>
-                      Następna
-                    </button>
-                  </nav>
-                )}
-              </>
+              <Search filters={filters} onFilter={filter} {...list} />
             )}
           </section>
 
           {buyer ? (
-            <Buyer key={buyer} id={buyer} tender={tender} industries={names} onOpen={open} onClose={closeBuyer} />
+            <Buyer key={buyer} id={buyer} tender={tender} names={names} onOpen={open} onClose={closeBuyer} />
           ) : tender ? (
             <Details
               key={tender}
               id={tender}
-              industries={names}
-              provinces={provinces}
+              names={names}
+              saved={saved}
+              tested={report?.quality?.prices ?? null}
+              onSave={toggle}
               onBuyer={openBuyer}
               onClose={closeTender}
             />
           ) : (
             <MarketMap
               industry={filters.industry}
-              industryName={names.get(filters.industry)}
+              names={names}
               selected={filters.province}
               onSelect={(province) => filter({ province })}
             />
@@ -151,10 +126,7 @@ export function App() {
         <Quality report={report} track={track} onOpen={open} />
       </main>
 
-      <footer>
-        Dane: Biuletyn Zamówień Publicznych, Urząd Zamówień Publicznych. Projekt niezależny od UZP. Przed złożeniem
-        oferty sprawdź oryginalne ogłoszenie.
-      </footer>
+      <footer>{t.footer}</footer>
     </>
   );
 }

@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { getMap } from "./api";
 import { count, percent } from "./format";
 import { MAP_SIZE, SHAPES } from "./shapes";
-import type { Province } from "./types";
+import { t } from "./text";
+import type { Names, Province } from "./types";
 
 const COLORS = ["#cfe8dc", "#9fd0b9", "#63b18e", "#27855f", "#0a5638"];
 const FIRST_DARK = 3;
@@ -10,7 +11,7 @@ const ENOUGH = 20;
 
 interface Props {
   industry: string;
-  industryName: string | undefined;
+  names: Names;
   selected: string;
   onSelect: (province: string) => void;
 }
@@ -23,7 +24,7 @@ function scale(shares: number[]): { start: number; step: number } {
   return { start, step: Math.max(5, Math.ceil(width / COLORS.length / 5) * 5) };
 }
 
-export function MarketMap({ industry, industryName, selected, onSelect }: Props) {
+export function MarketMap({ industry, names, selected, onSelect }: Props) {
   const [provinces, setProvinces] = useState<Province[] | null>(null);
   const [active, setActive] = useState("");
 
@@ -36,6 +37,7 @@ export function MarketMap({ industry, industryName, selected, onSelect }: Props)
   }, [industry]);
 
   if (!provinces) return null;
+  const nameOf = (id: string) => names.provinces.get(id) ?? id;
   const known = provinces.filter(({ small, tenders }) => small !== null && tenders >= ENOUGH);
   if (known.length === 0) return null;
   const { start, step } = scale(known.map(({ small }) => whole(small!)));
@@ -46,14 +48,14 @@ export function MarketMap({ industry, industryName, selected, onSelect }: Props)
   const ordered = [...provinces].sort((a, b) => Number(a.id === shown?.id) - Number(b.id === shown?.id));
 
   return (
-    <aside className="map" id="mapa" aria-label="Mapa konkurencji">
-      <h2>Gdzie jest najmniej rywali</h2>
+    <aside className="map" id="mapa" aria-label={t.mapLabel}>
+      <h2>{t.mapHeading}</h2>
       <p>
-        {industryName ?? "Wszystkie branże"}. Odsetek zakończonych przetargów, w których wpłynęły najwyżej 2 oferty.
+        {names.industries.get(industry) ?? t.everyIndustry}. {t.mapHelp}
       </p>
-      <svg viewBox={MAP_SIZE} role="group" aria-label="Województwa" onPointerLeave={() => setActive("")}>
+      <svg viewBox={MAP_SIZE} role="group" aria-label={t.provinces} onPointerLeave={() => setActive("")}>
         {ordered.map((province) => {
-          const { id, name, small, tenders } = province;
+          const { id, small, tenders } = province;
           const enough = small !== null && tenders >= ENOUGH;
           const level = enough ? shade(small) : -1;
           const pick = () => onSelect(id === selected ? "" : id);
@@ -63,7 +65,7 @@ export function MarketMap({ industry, industryName, selected, onSelect }: Props)
               role="button"
               tabIndex={0}
               aria-pressed={id === selected}
-              aria-label={`${name}: ${enough ? percent(small) : "za mało danych"}`}
+              aria-label={`${nameOf(id)}: ${enough ? percent(small) : t.tooLittleData}`}
               className={id === shown?.id ? "shown" : ""}
               onClick={pick}
               onKeyDown={(event) => {
@@ -96,11 +98,11 @@ export function MarketMap({ industry, industryName, selected, onSelect }: Props)
       <p className="picked">
         {shown ? (
           <>
-            <b>{shown.name}</b>. Otwarte przetargi: {count(shown.open)}, zakończone: {count(shown.tenders)}.{" "}
-            {shown.id === selected ? "Kliknij, żeby wrócić do całej Polski." : "Kliknij, żeby zobaczyć przetargi."}
+            <b>{nameOf(shown.id)}</b>. {t.mapPicked(count(shown.open), count(shown.tenders))}{" "}
+            {shown.id === selected ? t.mapBack : t.mapOpen}
           </>
         ) : (
-          <>Najmniejsza konkurencja: {best.map(({ name, small }) => `${name} ${percent(small!)}`).join(", ")}.</>
+          t.mapBest(best.map(({ id, small }) => `${nameOf(id)} ${percent(small!)}`).join(", "))
         )}
       </p>
     </aside>

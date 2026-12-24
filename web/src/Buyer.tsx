@@ -2,22 +2,23 @@ import { useEffect, useState } from "react";
 import { getBuyer, isMissing } from "./api";
 import { Feed } from "./Feed";
 import { Finished } from "./Finished";
-import { TENDERS, amount, count, countOf, percent, timeLeft } from "./format";
+import { amount, count, countOf, percent, timeLeft } from "./format";
 import { OffersChart } from "./OffersChart";
 import { Panel } from "./Panel";
-import type { BuyerProfile } from "./types";
+import { t } from "./text";
+import type { BuyerProfile, Names } from "./types";
 
 const FEW_TENDERS = 10;
 
 interface Props {
   id: number;
   tender: string | null;
-  industries: Map<string, string>;
+  names: Names;
   onOpen: (tender: string) => void;
   onClose: () => void;
 }
 
-export function Buyer({ id, tender, industries, onOpen, onClose }: Props) {
+export function Buyer({ id, tender, names, onOpen, onClose }: Props) {
   const [buyer, setBuyer] = useState<BuyerProfile | null>(null);
   const [problem, setProblem] = useState("");
 
@@ -25,23 +26,23 @@ export function Buyer({ id, tender, industries, onOpen, onClose }: Props) {
     const control = new AbortController();
     getBuyer(id, control.signal).then(setBuyer, (error: unknown) => {
       if (control.signal.aborted) return;
-      setProblem(isMissing(error) ? "Nie ma takiego zamawiającego." : "Nie udało się wczytać profilu.");
+      setProblem(isMissing(error) ? t.noBuyer : t.buyerFailed);
     });
     return () => control.abort();
   }, [id]);
 
   return (
-    <Panel label="Profil zamawiającego" closeLabel={tender ? "Wróć do przetargu" : "Zamknij"} onClose={onClose}>
+    <Panel label={t.buyerProfile} closeLabel={tender ? t.back : t.close} onClose={onClose}>
       {buyer ? (
-        <Profile buyer={buyer} industries={industries} onOpen={onOpen} />
+        <Profile buyer={buyer} names={names} onOpen={onOpen} />
       ) : (
-        <p role="status">{problem || "Wczytuję profil…"}</p>
+        <p role="status">{problem || t.loadingBuyer}</p>
       )}
     </Panel>
   );
 }
 
-function Profile({ buyer, industries, onOpen }: { buyer: BuyerProfile } & Pick<Props, "industries" | "onOpen">) {
+function Profile({ buyer, names, onOpen }: { buyer: BuyerProfile } & Pick<Props, "names" | "onOpen">) {
   const { offers } = buyer;
   return (
     <>
@@ -49,50 +50,45 @@ function Profile({ buyer, industries, onOpen }: { buyer: BuyerProfile } & Pick<P
       {buyer.city && <p className="buyer">{buyer.city}</p>}
 
       {buyer.finished === 0 || offers.tenders === 0 ? (
-        <p className="empty">Ten zamawiający nie ma jeszcze zakończonych przetargów w naszej bazie.</p>
+        <p className="empty">{t.buyerUnknown}</p>
       ) : (
         <>
           <dl className="compare">
             <Comparison
-              name="Przetargi z najwyżej 2 ofertami"
+              name={t.fewOffers}
               here={offers.shares[0] + offers.shares[1] + offers.shares[2]}
               everywhere={buyer.small_everywhere}
             />
-            <Comparison name="Unieważnione przetargi" here={buyer.cancelled} everywhere={buyer.cancelled_everywhere} />
+            <Comparison name={t.cancelledTenders} here={buyer.cancelled} everywhere={buyer.cancelled_everywhere} />
           </dl>
           <p className="note">
             {buyer.finished < FEW_TENDERS
-              ? `To tylko ${countOf(buyer.finished, TENDERS)}, więc traktuj te liczby ostrożnie.`
-              : `Na podstawie ${count(buyer.finished)} zakończonych przetargów.`}
+              ? t.fewTenders(countOf(buyer.finished, t.tenders))
+              : t.basedOn(count(buyer.finished))}
           </p>
 
           <section>
-            <h3>Ile ofert dostaje</h3>
-            <OffersChart shares={offers.shares} of="przetargów tego zamawiającego" />
-            {offers.prices && (
-              <p>
-                Połowa wygranych ofert mieściła się między <b>{amount(offers.prices[0])}</b> a{" "}
-                <b>{amount(offers.prices[2])}</b>.
-              </p>
-            )}
+            <h3>{t.howManyOffers}</h3>
+            <OffersChart shares={offers.shares} of={t.ofBuyer} />
+            {offers.prices && <p>{t.buyerPrices(amount(offers.prices[0]), amount(offers.prices[2]))}</p>}
           </section>
 
           {buyer.industries.length > 0 && (
             <section>
-              <h3>Co najczęściej kupuje</h3>
+              <h3>{t.buys}</h3>
               <table className="industries">
                 <thead>
                   <tr>
-                    <th scope="col">Branża</th>
-                    <th scope="col">Przetargi</th>
-                    <th scope="col">Mała konkurencja</th>
-                    <th scope="col">Średnio w Polsce</th>
+                    <th scope="col">{t.industry}</th>
+                    <th scope="col">{t.results}</th>
+                    <th scope="col">{t.smallCompetition}</th>
+                    <th scope="col">{t.averageInPoland}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {buyer.industries.map((row) => (
                     <tr key={row.industry}>
-                      <th scope="row">{industries.get(row.industry) ?? "Inna"}</th>
+                      <th scope="row">{names.industries.get(row.industry) ?? t.otherIndustry}</th>
                       <td>{count(row.tenders)}</td>
                       <td>{percent(row.small)}</td>
                       <td>{row.everywhere === null ? "–" : percent(row.everywhere)}</td>
@@ -106,7 +102,7 @@ function Profile({ buyer, industries, onOpen }: { buyer: BuyerProfile } & Pick<P
       )}
 
       <section>
-        <h3>Otwarte przetargi ({count(buyer.open)})</h3>
+        <h3>{t.openOnes(count(buyer.open))}</h3>
         {buyer.tenders.length > 0 ? (
           <ul className="parts">
             {buyer.tenders.map((tender) => (
@@ -122,14 +118,14 @@ function Profile({ buyer, industries, onOpen }: { buyer: BuyerProfile } & Pick<P
             ))}
           </ul>
         ) : (
-          <p>Teraz nie prowadzi żadnego przetargu z naszej listy.</p>
+          <p>{t.nothingOpen}</p>
         )}
-        <Feed filters={{ buyer: buyer.id }} label="Powiadamiaj o nowych przetargach" />
+        <Feed filters={{ buyer: buyer.id }} label={t.notifyBuyer} />
       </section>
 
       {buyer.recent.length > 0 && (
         <section>
-          <h3>Ostatnio zakończone</h3>
+          <h3>{t.recentlyFinished}</h3>
           <Finished tenders={buyer.recent} showPlace={false} />
         </section>
       )}
@@ -143,7 +139,7 @@ function Comparison({ name, here, everywhere }: { name: string; here: number | n
       <dt>{name}</dt>
       <dd>
         <b>{here === null ? "–" : percent(here)}</b>
-        {everywhere !== null && <span>w Polsce {percent(everywhere)}</span>}
+        {everywhere !== null && <span>{t.inPoland(percent(everywhere))}</span>}
       </dd>
     </div>
   );

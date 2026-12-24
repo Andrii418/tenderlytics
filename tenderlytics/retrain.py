@@ -6,11 +6,11 @@ import pandas as pd
 from sklearn.metrics import log_loss
 
 from .database import connect, create_schema
-from .features import HISTORY_SQL, TENDERS_SQL, build_features, level, read_frame
+from .features import TENDERS_SQL, build_features, level, read_frame, read_history
 from .model import CompetitionModel
 from .predict import current_model
 from .store import created, current_report, store_model
-from .train import evaluate, fit, split, tender_weights
+from .train import evaluate, fit, fit_all, split, tender_weights
 
 COMPARE_DAYS = (90, 60)
 REPORT_DAYS = (105, 60)
@@ -55,13 +55,13 @@ def main() -> None:
             log.info("The current model is less than %d days old", COMPARE_DAYS[0])
             return
         current = current_model(db)
-        tenders, history = read_frame(db, TENDERS_SQL), read_frame(db, HISTORY_SQL)
+        tenders, history = read_frame(db, TENDERS_SQL), read_history(db)
     features = build_features(tenders, history)
     if not newer_is_better(current, tenders, features, today):
         log.info("The current model stays")
         return
     report = evaluate(tenders, features, *period(today, REPORT_DAYS))
-    model = fit(tenders, features)
+    model = fit_all(tenders, features, report)
     with connect() as db:
         store_model(db, pickle.dumps(model), report)
     log.info("The new model is in use")

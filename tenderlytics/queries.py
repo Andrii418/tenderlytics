@@ -11,6 +11,12 @@ SORTS = {
     "newest": "t.published DESC",
 }
 
+ROW = """
+t.id::text, t.title, t.buyer, t.city, t.province, t.kind, left(t.cpv, 2) AS industry,
+t.published, t.deadline, nullif(t.first_deadline, t.deadline) AS first_deadline, t.parts,
+t.source, c.chance
+"""
+
 OPEN = """
 WITH c AS (
     SELECT f.tender_id, avg(f.small) AS chance
@@ -23,9 +29,8 @@ WITH c AS (
 
 SEARCH = (
     OPEN
+    + f"SELECT {ROW}, count(*) OVER () AS total"
     + """
-SELECT t.id::text, t.title, t.buyer, t.city, t.province, t.kind, left(t.cpv, 2) AS industry,
-       t.published, t.deadline, t.parts, c.chance, count(*) OVER () AS total
 FROM tenders t JOIN c ON c.tender_id = t.id
 CROSS JOIN LATERAL (
     SELECT regexp_replace(lower(concat_ws(' ', '', t.title, t.buyer, t.city)
@@ -35,6 +40,7 @@ CROSS JOIN LATERAL (
 WHERE (%(industry)s::text IS NULL OR left(t.cpv, 2) = %(industry)s)
   AND (%(province)s::text IS NULL OR t.province = %(province)s)
   AND (%(kind)s::text IS NULL OR t.kind = %(kind)s)
+  AND (%(source)s::text IS NULL OR t.source = %(source)s)
   AND (%(buyer)s::int IS NULL OR t.buyer_id = %(buyer)s)
   AND c.chance >= %(min_chance)s
   AND (%(words)s::text[] IS NULL OR concat(s.words,
@@ -44,17 +50,39 @@ LIMIT %(limit)s OFFSET %(offset)s
 """
 )
 
+CHOSEN = f"""
+SELECT {ROW}
+FROM tenders t LEFT JOIN LATERAL (
+    SELECT avg(small) AS chance FROM forecasts WHERE tender_id = t.id
+) AS c ON true
+WHERE t.id = ANY (%(ids)s::uuid[]) ORDER BY array_position(%(ids)s::uuid[], t.id)
+"""
+
+MATCHES = (
+    OPEN
+    + """
+SELECT t.id::text, left(t.title, 160) AS title, t.city, t.cpv, t.province, t.kind, t.source,
+       round(c.chance::numeric, 3)::float8 AS chance
+FROM tenders t JOIN c ON c.tender_id = t.id WHERE t.cpv IS NOT NULL
+"""
+)
+
 TENDER = """
 SELECT id::text, notice_id::text, number, title, buyer, city, province, kind, cpv, buyer_id,
-       left(cpv, 2) AS industry, published, deadline, parts, eu_funded, deposit, security
-FROM tenders WHERE id = %s
+       left(cpv, 2) AS industry, published, deadline, parts, eu_funded, deposit, security,
+       nullif(first_deadline, deadline) AS first_deadline, source, terms.conditions,
+       terms.criteria, reasons.reasons,
+       (SELECT array_agg(published ORDER BY published DESC) FROM changes WHERE tender_id = id)
+       AS changed
+FROM tenders LEFT JOIN terms ON terms.tender_id = id LEFT JOIN reasons ON reasons.tender_id = id
+WHERE id = %s
 """
 
 PARTS = """
-SELECT p.part, p.description, p.duration, p.price_weight, f.small AS chance,
-       r.offers, r.cancelled
+SELECT p.part, p.description, p.duration, p.price_weight, p.deposit, f.small AS chance,
+       r.offers, r.cancelled, r.winning, s.low, s.middle, s.high
 FROM tender_parts p LEFT JOIN forecasts f USING (tender_id, part)
-LEFT JOIN results r USING (tender_id, part)
+LEFT JOIN results r USING (tender_id, part) LEFT JOIN prices s USING (tender_id, part)
 WHERE p.tender_id = %s ORDER BY p.part
 """
 
@@ -118,6 +146,14 @@ FROM (SELECT industry, count(*) AS tenders, avg(small)::float8 AS small
 JOIN (SELECT industry, sum(small) / nullif(sum(tenders), 0) AS everywhere
       FROM market GROUP BY 1) AS country USING (industry)
 ORDER BY tenders DESC, industry LIMIT 5
+"""
+
+AVERAGES = """
+SELECT sum(small) FILTER (WHERE industry IS NULL)
+       / nullif(sum(tenders) FILTER (WHERE industry IS NULL), 0) AS everywhere,
+       sum(small) FILTER (WHERE industry = %(industry)s)
+       / nullif(sum(tenders) FILTER (WHERE industry = %(industry)s), 0) AS industry
+FROM market
 """
 
 FILTERS = (
@@ -223,6 +259,11 @@ def similar_tenders(db: Connection, tender: dict) -> dict:
     return summary | {"exact": length == CPV_LENGTHS[0], "finished": finished}
 
 
+def region_history(db: Connection, tender: dict) -> float | None:
+    found = rows(db, PROVINCES, (tender["industry"],))
+    return next((row["small"] for row in found if row["province"] == tender["province"]), None)
+
+
 def details(db: Connection, tender_id: str) -> dict | None:
     found = rows(db, TENDER, (tender_id,))
     if not found:
@@ -235,6 +276,8 @@ def details(db: Connection, tender_id: str) -> dict | None:
         "all_parts": parts,
         "similar": similar_tenders(db, tender),
         "buyer_history": rows(db, BUYER, (tender["buyer_id"], tender_id))[0],
+        "region": region_history(db, tender),
+        "averages": rows(db, AVERAGES, {"industry": tender["industry"]})[0],
     }
 
 

@@ -15,25 +15,25 @@ REFUSED = {403, 429}
 log = logging.getLogger("bzp")
 
 
-class NoticeBoard:
+class Board:
     def __init__(self, transport: httpx.BaseTransport | None = None) -> None:
         self.client = httpx.Client(
             timeout=90, headers={"User-Agent": USER_AGENT}, transport=transport
         )
         self.last_request = float("-inf")
 
-    def __enter__(self) -> "NoticeBoard":
+    def __enter__(self) -> "Board":
         return self
 
     def __exit__(self, *error: object) -> None:
         self.client.close()
 
-    def page(self, params: dict) -> list[dict]:
+    def ask(self, method: str, url: str, **content: dict) -> object:
         for attempt in range(1, ATTEMPTS + 1):
             time.sleep(max(0.0, self.last_request + SECONDS_BETWEEN_REQUESTS - time.monotonic()))
             self.last_request = time.monotonic()
             try:
-                response = self.client.get(NOTICES_URL, params=params)
+                response = self.client.request(method, url, **content)
                 response.raise_for_status()
                 return response.json()
             except httpx.HTTPStatusError as error:
@@ -49,6 +49,8 @@ class NoticeBoard:
             time.sleep(wait)
         raise AssertionError("unreachable")
 
+
+class NoticeBoard(Board):
     def day(self, notice_type: str, day: date) -> Iterator[dict]:
         params = {
             "NoticeType": notice_type,
@@ -57,7 +59,7 @@ class NoticeBoard:
             "PageSize": PAGE_SIZE,
         }
         while True:
-            page = self.page(params)
+            page = self.ask("GET", NOTICES_URL, params=params)
             yield from page
             if len(page) < PAGE_SIZE:
                 return

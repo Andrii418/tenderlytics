@@ -21,12 +21,13 @@ def make_tender(identifier: str, title: str, days: int, **changes) -> Tender:
         "published": NOW - timedelta(days=5),
         "deadline": NOW + timedelta(days=days),
         "parts": 1,
+        "source": "BZP",
     }
     return Tender(**values | changes)
 
 
 def make_part(identifier: str, part: int = 1) -> TenderPart:
-    return TenderPart(identifier, part, f"Opis {part}", "90910000", None, 30, 60)
+    return TenderPart(identifier, part, f"Opis {part}", "90910000", None, 30, 60, None)
 
 
 def make_result(number: int, offers: int, **changes) -> Result:

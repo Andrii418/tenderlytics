@@ -1,29 +1,35 @@
 import { useEffect, useState } from "react";
-import { getTender, isMissing } from "./api";
+import { calendarAddress, getTender, isMissing } from "./api";
 import { Finished } from "./Finished";
-import { TENDERS, amount, countOf, moment, percent, timeLeft } from "./format";
+import { amount, count, countOf, day, moment, percent, timeLeft } from "./format";
 import { OffersChart } from "./OffersChart";
 import { Panel } from "./Panel";
-import type { Kind, TenderDetails, TenderPart } from "./types";
+import { Reasons } from "./Reasons";
+import { Star } from "./Star";
+import { Terms } from "./Terms";
+import { t } from "./text";
+import type { Names, Tender, TenderDetails, TenderPart } from "./types";
+import type { Saved } from "./useSaved";
 
-const KINDS: Record<Kind, string> = {
-  Works: "Roboty budowlane",
-  Delivery: "Dostawy",
-  Services: "Usługi",
-};
 const FIRST_PARTS = 5;
 const CLOSED_MARKET = 0.7;
-const NOTICE_URL = "https://ezamowienia.gov.pl/mo-client-board/bzp/notice-details/id/";
 
 interface Props {
   id: string;
-  industries: Map<string, string>;
-  provinces: Map<string, string>;
+  names: Names;
+  saved: Saved;
+  tested: { inside: number } | null;
+  onSave: (tender: Tender) => void;
   onBuyer: (buyer: number) => void;
   onClose: () => void;
 }
 
-export function Details({ id, industries, provinces, onBuyer, onClose }: Props) {
+const noticeAddress = ({ source, notice_id, number }: TenderDetails) =>
+  source === "TED"
+    ? `https://ted.europa.eu/${t.locale.slice(0, 2)}/notice/-/detail/${number}`
+    : `https://ezamowienia.gov.pl/mo-client-board/bzp/notice-details/id/${notice_id}`;
+
+export function Details({ id, onClose, ...rest }: Props) {
   const [tender, setTender] = useState<TenderDetails | null>(null);
   const [problem, setProblem] = useState("");
 
@@ -31,155 +37,172 @@ export function Details({ id, industries, provinces, onBuyer, onClose }: Props) 
     const control = new AbortController();
     getTender(id, control.signal).then(setTender, (error: unknown) => {
       if (control.signal.aborted) return;
-      setProblem(isMissing(error) ? "Nie ma takiego przetargu." : "Nie udało się wczytać przetargu.");
+      setProblem(isMissing(error) ? t.noTender : t.tenderFailed);
     });
     return () => control.abort();
   }, [id]);
 
   return (
-    <Panel label="Szczegóły przetargu" closeLabel="Zamknij" onClose={onClose}>
-      {tender ? (
-        <Content tender={tender} industries={industries} provinces={provinces} onBuyer={onBuyer} />
-      ) : (
-        <p role="status">{problem || "Wczytuję szczegóły…"}</p>
-      )}
+    <Panel label={t.details} closeLabel={t.close} onClose={onClose}>
+      {tender ? <Content tender={tender} {...rest} /> : <p role="status">{problem || t.loadingDetails}</p>}
     </Panel>
   );
 }
 
-function yesNo(value: boolean | null): string {
-  return value === null ? "brak informacji" : value ? "tak" : "nie";
-}
-
-function outcome({ offers, cancelled }: TenderPart): string {
-  const received = offers === null ? "" : `Liczba ofert: ${offers}.`;
-  return [received, cancelled && "Unieważniono."].filter(Boolean).join(" ");
+function outcome({ offers, cancelled, winning }: TenderPart): string {
+  return [
+    offers !== null && t.offersCount(count(offers)),
+    winning !== null && !cancelled && t.won(amount(winning)),
+    cancelled && t.cancelled,
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 type ContentProps = { tender: TenderDetails } & Omit<Props, "id" | "onClose">;
 
-function Content({ tender, industries, provinces, onBuyer }: ContentProps) {
-  const { similar, buyer_history: buyer, all_parts: parts } = tender;
+function Content({ tender, names, saved, tested, onSave, onBuyer }: ContentProps) {
+  const { similar, buyer_id: buyer, all_parts: parts, changed } = tender;
   const result = parts.length === 1 && outcome(parts[0]);
+  const isOpen = tender.deadline !== null && new Date(tender.deadline).getTime() > Date.now();
   return (
     <>
-      <h2>{tender.title}</h2>
+      <h2 lang="pl">{tender.title}</h2>
       <p className="buyer">
-        <button type="button" className="link" onClick={() => onBuyer(tender.buyer_id)}>
-          {tender.buyer}
-        </button>
-        {tender.city && `, ${tender.city}`}
+        {buyer === null ? (
+          tender.buyer
+        ) : (
+          <button type="button" className="link" onClick={() => onBuyer(buyer)}>
+            {tender.buyer}
+          </button>
+        )}
+        {tender.city && <span>{tender.city}</span>}
       </p>
 
       {tender.chance !== null && (
         <div className="forecast">
           <b>{percent(tender.chance)}</b>
           <p>
-            szans, że wpłyną najwyżej 2 oferty
-            {tender.parts > 1 && <span> (średnio dla wszystkich części)</span>}
+            {t.chanceOfFew}
+            {tender.parts > 1 && <span> {t.averageOfParts}</span>}
           </p>
         </div>
       )}
 
       {result && (
         <p className="outcome">
-          <b>Wynik.</b> {result}
+          <b>{t.result}</b> {result}
         </p>
       )}
 
-      {similar.shares[1] >= CLOSED_MARKET && (
-        <p className="warning">
-          W tej kategorii zwykle startuje tylko jedna firma. Sprawdź, czy rynek jest otwarty dla nowych wykonawców.
-        </p>
+      {tender.first_deadline && tender.deadline ? (
+        <p className="warning">{t.deadlineMoved(moment(tender.first_deadline), moment(tender.deadline))}</p>
+      ) : (
+        changed && <p className="warning">{t.noticeChanged(changed.slice(0, 3).map(day).join(", "))}</p>
       )}
+      {similar.shares[1] >= CLOSED_MARKET && <p className="warning">{t.closedMarket}</p>}
 
-      <a className="official" href={NOTICE_URL + tender.notice_id} target="_blank" rel="noreferrer">
-        Otwórz oryginalne ogłoszenie
-      </a>
+      <div className="actions">
+        <a className="official" href={noticeAddress(tender)} target="_blank" rel="noreferrer">
+          {t.official}
+        </a>
+        <Star on={saved[tender.id] !== undefined} label onClick={() => onSave(tender)} />
+        {isOpen && (
+          <a className="quiet" href={calendarAddress([tender.id])} download="tenderlytics.ics">
+            {t.calendar}
+          </a>
+        )}
+      </div>
 
       <dl className="summary">
         {tender.deadline && (
           <div>
-            <dt>Termin składania ofert</dt>
+            <dt>{t.deadline}</dt>
             <dd>
               {moment(tender.deadline)} ({timeLeft(tender.deadline)})
             </dd>
           </div>
         )}
         <div>
-          <dt>Rodzaj</dt>
-          <dd>{KINDS[tender.kind] ?? tender.kind}</dd>
+          <dt>{t.kind}</dt>
+          <dd>{names.kinds.get(tender.kind) ?? tender.kind}</dd>
         </div>
         {tender.industry && (
           <div>
-            <dt>Branża</dt>
-            <dd>{industries.get(tender.industry) ?? "Inna"}</dd>
+            <dt>{t.industry}</dt>
+            <dd>{names.industries.get(tender.industry) ?? t.otherIndustry}</dd>
           </div>
         )}
         {tender.province && (
           <div>
-            <dt>Województwo</dt>
-            <dd>{provinces.get(tender.province) ?? tender.province}</dd>
+            <dt>{t.province}</dt>
+            <dd>{names.provinces.get(tender.province) ?? tender.province}</dd>
           </div>
         )}
         <div>
-          <dt>Wadium</dt>
-          <dd>{yesNo(tender.deposit)}</dd>
-        </div>
-        <div>
-          <dt>Zabezpieczenie umowy</dt>
-          <dd>{yesNo(tender.security)}</dd>
-        </div>
-        <div>
-          <dt>Numer ogłoszenia</dt>
+          <dt>{t.number}</dt>
           <dd>{tender.number}</dd>
         </div>
       </dl>
 
-      {similar.tenders > 0 && (
-        <section>
-          <h3>Skąd ten wynik</h3>
-          <p>
-            Model porównuje ogłoszenie z wcześniejszymi przetargami. Wykres pokazuje, ile ofert wpływało w tej samej{" "}
-            {similar.exact ? "kategorii" : "branży"} ({countOf(similar.tenders, TENDERS)}).
-          </p>
-          <OffersChart shares={similar.shares} of="podobnych przetargów" />
-          <p>
-            {buyer.tenders > 0 && buyer.small !== null
-              ? `Ten zamawiający zakończył ${countOf(buyer.tenders, TENDERS)}. Najwyżej 2 oferty wpłynęły w ${percent(buyer.small)} z nich.`
-              : "Ten zamawiający nie ma jeszcze zakończonych przetargów w naszej bazie."}
-          </p>
-          <button type="button" onClick={() => onBuyer(tender.buyer_id)}>
-            Zobacz profil zamawiającego
+      <section>
+        <h3>{t.why}</h3>
+        <Reasons tender={tender} names={names} />
+        {similar.tenders > 0 && (
+          <>
+            <h4>{t.similar(similar.exact, countOf(similar.tenders, t.tenders))}</h4>
+            <OffersChart shares={similar.shares} of={t.ofSimilar} />
+          </>
+        )}
+        {buyer !== null && (
+          <button type="button" onClick={() => onBuyer(buyer)}>
+            {t.seeBuyer}
           </button>
-        </section>
-      )}
+        )}
+      </section>
 
-      {similar.prices && (
-        <section>
-          <h3>Za ile wygrywano</h3>
-          <p>
-            Połowa wygranych ofert mieściła się między <b>{amount(similar.prices[0])}</b> a{" "}
-            <b>{amount(similar.prices[2])}</b>. Środkowa wartość to {amount(similar.prices[1])}.
-          </p>
-          {similar.price_gap !== null && similar.price_gap >= 1.01 && (
-            <p>
-              Najdroższa oferta była zwykle o {percent(similar.price_gap - 1)} wyższa od najtańszej.
-            </p>
-          )}
-          <p className="note">Przetargi różnią się wielkością, więc to punkt odniesienia, a nie podpowiedź ceny.</p>
-        </section>
-      )}
+      <Terms tender={tender} />
+      <Prices tender={tender} tested={tested} />
 
       {parts.length > 1 && <Parts parts={parts} />}
 
       {similar.finished.length > 0 && (
         <section>
-          <h3>Podobne zakończone przetargi</h3>
+          <h3>{t.finished}</h3>
           <Finished tenders={similar.finished} showPlace />
         </section>
       )}
     </>
+  );
+}
+
+function Prices({ tender: { similar, all_parts: parts }, tested }: Pick<ContentProps, "tender" | "tested">) {
+  const { low, high } = parts[0] ?? {};
+  const estimated = parts.length === 1 && low && high && tested ? { low, high, tested } : null;
+  if (!estimated && !similar.prices) return null;
+  return (
+    <section>
+      <h3>{estimated ? t.estimate : t.prices}</h3>
+      {estimated && (
+        <>
+          <p>
+            <b>{t.estimateRange(amount(estimated.low), amount(estimated.high))}</b>
+          </p>
+          <p className="note">{t.estimateNote(percent(estimated.tested.inside))}</p>
+        </>
+      )}
+      {similar.prices && (
+        <>
+          <p>
+            {t.pricesRange(amount(similar.prices[0]), amount(similar.prices[2]))}
+            {similar.price_gap !== null &&
+              similar.price_gap >= 1.01 &&
+              ` ${t.priceGap(percent(similar.price_gap - 1))}`}
+          </p>
+          <p className="note">{t.pricesNote}</p>
+        </>
+      )}
+    </section>
   );
 }
 
@@ -188,14 +211,14 @@ function Parts({ parts }: { parts: TenderPart[] }) {
   const sorted = [...parts].sort((a, b) => (b.chance ?? 0) - (a.chance ?? 0));
   return (
     <section>
-      <h3>Części zamówienia</h3>
-      <p>Ofertę możesz zwykle złożyć na wybrane części. Najpierw te z największą szansą.</p>
+      <h3>{t.allParts}</h3>
+      <p>{t.partsHelp}</p>
       <ul className="parts">
         {(all ? sorted : sorted.slice(0, FIRST_PARTS)).map((part) => (
           <li key={part.part}>
             <b>{part.chance === null ? "–" : percent(part.chance)}</b>
             <span>
-              Część {part.part}
+              {t.part(String(part.part))}
               {part.description && `: ${part.description}`} <b>{outcome(part)}</b>
             </span>
           </li>
@@ -203,7 +226,7 @@ function Parts({ parts }: { parts: TenderPart[] }) {
       </ul>
       {parts.length > FIRST_PARTS && (
         <button type="button" onClick={() => setAll(!all)}>
-          {all ? "Pokaż mniej" : `Pokaż wszystkie (${parts.length})`}
+          {all ? t.showLess : t.showAll(count(parts.length))}
         </button>
       )}
     </section>

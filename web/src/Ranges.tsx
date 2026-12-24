@@ -1,4 +1,5 @@
 import { count, percent } from "./format";
+import { t } from "./text";
 import type { Range } from "./types";
 
 const ENOUGH = 20;
@@ -12,13 +13,13 @@ export function Ranges({ tested, live }: { tested: Range[]; live: Range[] }) {
   const checked = new Map(live.filter(({ tenders }) => tenders >= ENOUGH).map((range) => [range.start, range]));
   return (
     <table className="ranges">
-      <caption>Czy można ufać tej liczbie</caption>
+      <caption>{t.trust}</caption>
       <thead>
         <tr>
-          <th scope="col">Szansa według modelu</th>
-          <th scope="col">Jak często wpływały najwyżej 2 oferty</th>
-          <th scope="col">Przetargi</th>
-          {checked.size > 0 && <th scope="col">Na żywo</th>}
+          <th scope="col">{t.chanceByModel}</th>
+          <th scope="col">{t.howOften}</th>
+          <th scope="col">{t.results}</th>
+          {checked.size > 0 && <th scope="col">{t.live}</th>}
         </tr>
       </thead>
       <tbody>
